@@ -10,6 +10,9 @@ import type { Agent, AgentStatus, AgentView, Project, SkillInfo, UsageLimit } fr
 import type { Bus } from './bus.ts';
 import type { HubConfig } from './config.ts';
 import { writeAgentFiles } from './agentFiles.ts';
+import { usageFromFile } from './usage.ts';
+import { buildHandoff, shouldStartFresh } from './handoff.ts';
+import { mainModel, subagentModel } from './models.ts';
 import { launcherConfigDir } from './claudeInstalls.ts';
 import { accountKey, detectUsageLimit, limitActive, stripAnsi } from './usageLimit.ts';
 
@@ -25,6 +28,7 @@ interface Live {
   agentId: string;
   proc: pty.IPty;
   sessionRowId: string;
+  transcriptPath?: string;
   claudeSessionId: string;
   worktreePath: string;
   branch: string;
@@ -105,8 +109,19 @@ export class AgentManager {
    *  3. the project's base branch.
    */
   async startBranchFor(agent: Agent): Promise<string> {
-    if (agent.baseBranch) return agent.baseBranch; // picked explicitly: never silently replaced
     const project = this.db.getProject(agent.projectId)!;
+    // A root branch is strict: everyone starts from it, whatever was picked, with no fallback.
+    const root = project.settings.rootBranch;
+    if (root) {
+      if (!(await branchExists(project.repoPath, root))) {
+        throw new HttpError(
+          409,
+          `The project's root branch "${root}" doesn't exist (locally or on origin), so no worktree can be created. Create it, or change the root branch in Settings → Project.`,
+        );
+      }
+      return root;
+    }
+    if (agent.baseBranch) return agent.baseBranch; // picked explicitly: never silently replaced
     if (!agent.isLead) {
       const fromLead = await this.leadBranch(agent.projectId);
       if (fromLead && (await branchExists(project.repoPath, fromLead))) return fromLead;
@@ -314,8 +329,7 @@ export class AgentManager {
       PORT: String(agent.portBase),
     });
     if (token) env.CREW_SESSION_TOKEN = token;
-    const subModel = agent.subagentModel ?? project.settings.defaultSubagentModel;
-    if (subModel) env.CLAUDE_CODE_SUBAGENT_MODEL = subModel;
+    env.CLAUDE_CODE_SUBAGENT_MODEL = subagentModel(agent, project.settings);
     // A separate Claude config folder = a separate Claude login/account, settings and skills.
     if (agent.claudeConfigDir) {
       mkdirSync(agent.claudeConfigDir, { recursive: true, mode: 0o700 });
@@ -381,9 +395,25 @@ export class AgentManager {
 
     // Resume this worktree's previous conversation if Claude actually saved it.
     const last = this.db.lastSessionInWorktree(agent.id, wt.path);
-    const canResume = !opts.fresh && last && last.transcriptPath && existsSync(last.transcriptPath);
+    const resumable = !opts.fresh && last && last.transcriptPath && existsSync(last.transcriptPath);
+    // A session whose context has grown large is not resumed: every turn would re-read all of it.
+    // Start clean with a compact handoff instead.
+    const tooBig = Boolean(resumable && last && shouldStartFresh(last.contextTokens));
+    const canResume = resumable && !tooBig;
+    if (tooBig && last) {
+      const handoff = await buildHandoff({
+        taskKey,
+        branch: wt.branch,
+        worktreePath: wt.path,
+        transcriptPath: last.transcriptPath,
+        contextTokens: last.contextTokens,
+        spec: this.db.getTaskMeta(project.id, taskKey),
+      }).catch(() => null);
+      if (handoff) opts = { ...opts, initialPrompt: opts.initialPrompt ? `${handoff}\n\n---\n\n${opts.initialPrompt}` : handoff };
+      this.db.audit('crew', 'session.handoff', agentId, { contextTokens: last.contextTokens });
+    }
     const claudeSessionId = canResume ? last!.claudeSessionId : randomUUID();
-    const model = agent.model ?? project.settings.defaultModel;
+    const model = mainModel(agent, project.settings);
 
     const args = [
       ...(canResume ? ['--resume', claudeSessionId] : ['--session-id', claudeSessionId]),
@@ -615,7 +645,19 @@ export class AgentManager {
 
   recordTranscript(agentId: string, transcriptPath: string) {
     const l = this.live.get(agentId);
-    if (l) this.db.setTranscriptPath(l.sessionRowId, transcriptPath);
+    if (l) {
+      this.db.setTranscriptPath(l.sessionRowId, transcriptPath);
+      l.transcriptPath = transcriptPath;
+    }
+  }
+
+  /** Re-reads the session's transcript and stores its token totals (called when a turn ends). */
+  recordUsage(agentId: string, transcriptPath?: string) {
+    const l = this.live.get(agentId);
+    const path = transcriptPath ?? l?.transcriptPath;
+    if (!l || !path) return;
+    const u = usageFromFile(path);
+    if (u) this.db.setSessionUsage(l.sessionRowId, u);
   }
 
   /**

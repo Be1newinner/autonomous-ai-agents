@@ -179,6 +179,7 @@ export function internalRouter(db: CrewDb, agents: AgentManager, messaging: Mess
       }
       case 'Stop': {
         void agents.refreshBranch(a.id);
+        agents.recordUsage(a.id, typeof p.transcript_path === 'string' ? p.transcript_path : undefined);
         // A task switch is waiting: let the turn end; messages are delivered in the new session.
         if (agents.hasPendingSwitch(a.id)) {
           agents.setStatus(a.id, 'idle');

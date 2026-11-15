@@ -38,6 +38,20 @@ export interface ProjectSettings {
   autoStartLead: boolean;
   /** With Jira: developers start their next assigned open issue on their own (on start, and after finishing one). */
   autoPickTasks: boolean;
+  /**
+   * The project's root branch. When set, every agent's worktree (the Project Manager's included)
+   * is created strictly from it: no per-agent branch, no fallback. null = the flexible behaviour.
+   */
+  rootBranch: string | null;
+  /**
+   * Shell commands (typecheck, tests…) that must pass in a developer's worktree before it can
+   * hand a task over for review. Empty = no gate (the work still has to be committed).
+   */
+  verifyCommands: string[];
+  /** jira_assign / jira_create need acceptance criteria, so every task has an explicit definition of done. */
+  requireAcceptance: boolean;
+  /** merge_task first has a cheap model check the diff against the task's acceptance criteria. */
+  reviewBeforeMerge: boolean;
 }
 
 export interface Project {

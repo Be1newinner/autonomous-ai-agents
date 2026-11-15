@@ -8,7 +8,7 @@ const run = promisify(execFile);
 
 export class GitError extends Error {}
 
-async function git(cwd: string, args: string[]): Promise<string> {
+export async function git(cwd: string, args: string[]): Promise<string> {
   try {
     const { stdout } = await run('git', args, { cwd, maxBuffer: 32 * 1024 * 1024 });
     return stdout.trim();
@@ -88,6 +88,14 @@ export async function branchExists(repo: string, branch: string): Promise<boolea
     if (ok) return true;
   }
   return false;
+}
+
+/** True if `name` is a legal git branch name (no spaces, no `..`, etc.). */
+export async function isValidBranchName(repo: string, name: string): Promise<boolean> {
+  return git(repo, ['check-ref-format', '--branch', name]).then(
+    () => true,
+    () => false,
+  );
 }
 
 export async function listWorktrees(repo: string): Promise<Worktree[]> {

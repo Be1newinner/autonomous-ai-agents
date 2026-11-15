@@ -2,14 +2,17 @@
 // developer's own Jira account, or the admin account for the Project Manager
 // (the Lead). Developers can only act on issues assigned to them, can't close
 // issues, and can't work at all until they have their own Jira account.
+import { existsSync } from 'node:fs';
 import { z } from 'zod';
 import type { CrewDb } from '@crew/db';
 import { branchFor } from '@crew/git-worktrees';
-import { issueLine, issueText, type JiraIssueSummary } from '@crew/jira';
+import { issueBrief, issueLine, issueText, type JiraIssueSummary } from '@crew/jira';
 import type { Agent } from '@crew/shared/types';
 import { HttpError, type AgentManager } from './agents.ts';
 import type { JiraService } from './jira.ts';
 import { SYSTEM, type Messaging } from './messaging.ts';
+import { verifyWork } from './verify.ts';
+import { criteriaText, descriptionHasCriteria, normalizeCriteria, normalizeScope, scopeOverlaps, specText } from './taskSpec.ts';
 
 type Tool = (a: Agent, body: unknown) => Promise<string>;
 
@@ -109,8 +112,10 @@ export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, mes
     const prompt =
       `[crew] You're now working on ${key} in its own worktree (branch ${branch}). Here is the ticket:\n\n` +
       issueText(fresh) +
+      (specText(db.getTaskMeta(a.projectId, key)) ? `\n\n${specText(db.getTaskMeta(a.projectId, key))}` : '') +
       `\n\nPlan the work, implement it with tests, and commit on ${branch}. ` +
-      `Use jira_comment for short progress notes. When it's done, move the issue to "In Review" with jira_transition; ` +
+      `Use jira_comment for short progress notes. When it's done, check each acceptance criterion, then move the issue to "In Review" with jira_transition ` +
+      `(Crew runs the project's checks first and sends failures back to you); ` +
       `Crew then tells the Project Manager and gives you your next task.`;
     agents.scheduleSwitch(a.id, prompt);
     db.audit(a.handle, 'jira.start', key);
@@ -121,8 +126,9 @@ export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, mes
     // ---- everyone ---------------------------------------------------------------
 
     jira_get: async (a, body) => {
-      const b = z.object({ key: z.string() }).parse(body);
-      return issueText(await jira.clientFor(a).getIssue(keyOf(a, b.key)));
+      const b = z.object({ key: z.string(), full: z.boolean().optional() }).parse(body);
+      const issue = await jira.clientFor(a).getIssue(keyOf(a, b.key));
+      return b.full ? issueText(issue) : issueBrief(issue);
     },
 
     jira_comment: async (a, body) => {
@@ -141,6 +147,18 @@ export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, mes
       const t = await client.findTransition(key, b.to);
       if (!a.isLead && t.toCategory === 'done') {
         throw new HttpError(403, `Only the Project Manager or the human can move issues to "${t.to}". Move it to review instead.`);
+      }
+      // Quality gate: unfinished or failing work doesn't go to review.
+      const handingOver = !a.isLead && key === db.getAgent(a.id)?.taskKey && (t.toCategory === 'done' || /review|qa|test/i.test(t.to));
+      if (handingOver) {
+        const wt = agents.view(a).worktreePath;
+        if (wt && existsSync(wt)) {
+          const check = await verifyWork(wt, db.getProject(a.projectId)!.settings.verifyCommands);
+          if (!check.ok) {
+            db.audit(a.handle, 'task.verify-failed', key);
+            throw new HttpError(422, `${key} was not moved to "${t.to}". ${check.report}`);
+          }
+        }
       }
       await client.transition(key, t.id);
       db.patchTask(a.projectId, key, { status: t.to, statusCategory: t.toCategory });
@@ -222,7 +240,15 @@ export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, mes
 
     jira_assign: async (a, body) => {
       if (!a.isLead) throw new HttpError(403, 'Only the Project Manager can assign issues.');
-      const b = z.object({ key: z.string(), agent: z.string(), note: z.string().max(4000).optional() }).parse(body);
+      const b = z
+        .object({
+          key: z.string(),
+          agent: z.string(),
+          note: z.string().max(4000).optional(),
+          acceptance: z.array(z.string().max(500)).max(30).optional(),
+          scope: z.array(z.string().max(300)).max(30).optional(),
+        })
+        .parse(body);
       const p = projectOf(a);
       const key = keyOf(a, b.key);
       const handle = b.agent.replace(/^@/, '').toLowerCase();
@@ -250,6 +276,33 @@ export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, mes
         throw new HttpError(400, `@${handle} has no Jira account connected, so it can't work on Jira issues. Ask the human to connect one in @${handle}'s settings.`);
       }
       const issue = await client.getIssue(key);
+
+      // Every task needs an explicit definition of done before it goes to a developer.
+      const given = normalizeCriteria(b.acceptance);
+      const known = db.getTaskMeta(a.projectId, key);
+      if (p.settings.requireAcceptance && !given.length && !known.acceptance.length && !descriptionHasCriteria(issue.description)) {
+        throw new HttpError(
+          400,
+          `${key} has no acceptance criteria. Call jira_assign again with acceptance: ["...", "..."] (what must be true for this to count as done, each one checkable), ` +
+            `or add an "Acceptance criteria" section to the issue.`,
+        );
+      }
+      const scope = normalizeScope(b.scope);
+      if (given.length || scope.length) {
+        db.setTaskMeta(a.projectId, key, { ...(given.length ? { acceptance: given } : {}), ...(scope.length ? { scope } : {}) });
+      }
+      if (given.length && !descriptionHasCriteria(issue.description)) {
+        await client.comment(key, `Acceptance criteria:\n${criteriaText(given)}`).catch(() => undefined);
+      }
+      // Two developers editing the same files at once is the main source of conflicts: say so up front.
+      const clashes = scope.length
+        ? db
+            .listTaskScopes(a.projectId)
+            .filter((o) => o.key !== key && o.statusCategory !== 'done')
+            .map((o) => ({ o, hit: scopeOverlaps(scope, o.scope) }))
+            .filter((x) => x.hit.length)
+        : [];
+      const clashText = clashes.map((x) => `${x.o.key}${x.o.assigneeName ? ` (${x.o.assigneeName})` : ''} on ${x.hit.join(', ')}`).join('; ');
       await client.assign(key, target.jira.accountId).catch(noPermission);
       db.patchTask(a.projectId, key, { assigneeAccountId: target.jira.accountId, assigneeName: target.jira.displayName });
       jira.publishTasks(a.projectId);
@@ -260,11 +313,18 @@ export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, mes
         from: a.handle,
         to: handle,
         body:
-          `I've assigned you ${key}: "${issue.summary}".${b.note ? `\n\n${b.note}` : ''}\n\n` +
+          `I've assigned you ${key}: "${issue.summary}".${b.note ? `\n\n${b.note}` : ''}` +
+          (given.length ? `\n\nAcceptance criteria:\n${criteriaText(given)}` : '') +
+          (scope.length ? `\n\nScope: ${scope.join(', ')}.` : '') +
+          (clashText ? `\n\nHeads-up: this overlaps with ${clashText}. Coordinate with them before touching those files.` : '') +
+          `\n\n` +
           (auto ? `If you're free, call jira_next_task (or jira_start("${key}")) to begin.` : `When you're free, call jira_start("${key}") to begin.`),
       });
       refresh(a.projectId);
-      return `${key} assigned to @${handle}, and they've been told.`;
+      return (
+        `${key} assigned to @${handle}, and they've been told.` +
+        (clashText ? ` Warning: its scope overlaps with ${clashText}; consider re-scoping or sequencing them.` : '')
+      );
     },
 
     jira_create: async (a, body) => {
@@ -275,16 +335,24 @@ export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, mes
           description: z.string().max(30000).optional(),
           type: z.string().max(40).optional(),
           labels: z.array(z.string().max(60)).max(10).optional(),
+          acceptance_criteria: z.array(z.string().max(500)).max(30).optional(),
+          scope: z.array(z.string().max(300)).max(30).optional(),
         })
         .parse(body);
       const p = projectOf(a);
+      const criteria = normalizeCriteria(b.acceptance_criteria);
+      if (p.settings.requireAcceptance && !criteria.length && !descriptionHasCriteria(b.description)) {
+        throw new HttpError(400, 'Add acceptance_criteria: what must be true for this issue to count as done, one checkable item each.');
+      }
+      const description = [b.description?.trim(), criteria.length ? `Acceptance criteria:\n${criteriaText(criteria)}` : ''].filter(Boolean).join('\n\n');
       const key = await jira.clientFor(a).createIssue({
         projectKey: p.jira.projectKey,
         summary: b.summary,
-        description: b.description,
+        description: description || undefined,
         issueType: b.type,
         labels: b.labels,
       });
+      if (criteria.length || b.scope?.length) db.setTaskMeta(a.projectId, key, { acceptance: criteria, scope: normalizeScope(b.scope) });
       db.audit(a.handle, 'jira.create', key);
       refresh(a.projectId);
       return `Created ${key}. Assign it with jira_assign("${key}", "<developer>").`;

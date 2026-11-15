@@ -39,6 +39,15 @@ export const configSchema = z.object({
   version: z.literal(1).default(1),
   name: z.string().max(80).optional(),
   baseBranch: z.string().max(200).optional(),
+  /** Strict root branch: every agent's worktree (the Project Manager's too) is created from it. */
+  rootBranch: z.string().max(200).nullish(),
+  quality: z
+    .object({
+      verify: z.array(z.string()).optional(),
+      requireAcceptance: z.boolean().optional(),
+      reviewBeforeMerge: z.boolean().optional(),
+    })
+    .optional(),
   worktrees: z.object({ copy: z.array(z.string()).optional(), setup: z.array(z.string()).optional() }).optional(),
   defaults: z
     .object({
@@ -101,7 +110,9 @@ export class ProjectConfigService {
       version: 1,
       name: p.name,
       baseBranch: p.baseBranch,
+      ...(s.rootBranch ? { rootBranch: s.rootBranch } : {}),
       worktrees: { copy: s.worktreeCopy, setup: s.worktreeSetup },
+      quality: { verify: s.verifyCommands, requireAcceptance: s.requireAcceptance, reviewBeforeMerge: s.reviewBeforeMerge },
       defaults: {
         model: s.defaultModel,
         subagentModel: s.defaultSubagentModel,
@@ -198,6 +209,10 @@ export class ProjectConfigService {
       name: cfg.name ?? p.name,
       baseBranch: cfg.baseBranch ?? p.baseBranch,
       settings: {
+        ...('rootBranch' in cfg ? { rootBranch: cfg.rootBranch?.trim() || null } : {}),
+        ...(cfg.quality?.verify ? { verifyCommands: cfg.quality.verify } : {}),
+        ...(cfg.quality?.requireAcceptance !== undefined ? { requireAcceptance: cfg.quality.requireAcceptance } : {}),
+        ...(cfg.quality?.reviewBeforeMerge !== undefined ? { reviewBeforeMerge: cfg.quality.reviewBeforeMerge } : {}),
         ...(cfg.worktrees?.copy ? { worktreeCopy: cfg.worktrees.copy } : {}),
         ...(cfg.worktrees?.setup ? { worktreeSetup: cfg.worktrees.setup } : {}),
         ...(cfg.defaults && 'model' in cfg.defaults ? { defaultModel: cfg.defaults.model ?? null } : {}),

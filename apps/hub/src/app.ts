@@ -144,7 +144,7 @@ export function createHub(cfg: HubConfig, dbFile: string, opts: HubOptions = {})
       );
     },
   };
-  app.use('/internal', rejectBrowsers, internalRouter(db, agents, messaging, { ...ops.tools, ...reviewTool, ...mergeTools(db, agents, messaging) }, reviews));
+  app.use('/internal', rejectBrowsers, internalRouter(db, agents, messaging, { ...ops.tools, ...reviewTool, ...mergeTools(db, agents, messaging, cfg) }, reviews));
   app.use('/api', cors(cfg), requireUserToken(cfg), apiRouter(db, agents, messaging, { jira, jiraOps: ops, config, skillsFor, reviews }));
   app.use((_req, res) => res.status(404).json({ error: 'Not found' }));
 
@@ -165,6 +165,7 @@ export function createHub(cfg: HubConfig, dbFile: string, opts: HubOptions = {})
     reviews,
     async close() {
       reviews.stopAll();
+      messaging.stop();
       jira.stop();
       config.closeAll();
       await agents.shutdown();

@@ -177,11 +177,18 @@ test('crew.json, skills, models, Jira tools and task switching', async () => {
   assert.match((await tool(tA, 'jira_backlog')).body.text, new RegExp(`${s1} \\[To Do\\] \\(High, Task\\) Login page \\(assignee: unassigned\\)`));
   assert.equal((await tool(tN, 'jira_backlog')).status, 403);
   assert.equal((await tool(tA, 'jira_assign', { key: s1, agent: 'atlas' })).status, 400, 'lead has no own Jira account');
-  const assigned = await tool(tA, 'jira_assign', { key: s1, agent: 'nova', note: 'Use the design system.' });
+  const assigned = await tool(tA, 'jira_assign', { key: s1, agent: 'nova', note: 'Use the design system.', acceptance: ['Uses the design system'], scope: ['src/ui'] });
   assert.equal(assigned.status, 200, JSON.stringify(assigned.body));
   assert.equal(fake.issues.get(s1)!.assignee, 'acc-nova');
   const inbox = hub.db.inbox(p.id, 'nova', { unreadOnly: true });
   assert.match(inbox.at(-1)!.body, new RegExp(`assigned you ${s1}[\\s\\S]*design system[\\s\\S]*jira_start`));
+
+  // Acceptance criteria are required, stored with the task, and shown to the developer.
+  const refused = await tool(tA, 'jira_assign', { key: s2, agent: 'nova' });
+  assert.equal(refused.status, 400);
+  assert.match(refused.body.error, /no acceptance criteria/);
+  assert.deepEqual(hub.db.getTaskMeta(p.id, s1), { acceptance: ['Uses the design system'], scope: ['src/ui'] });
+  assert.match(inbox.at(-1)!.body, /Acceptance criteria:\n- Uses the design system[\s\S]*Scope: src\/ui/);
 
   // Worker sees its tasks; can't start someone else's; starts its own.
   assert.match((await tool(tN, 'jira_my_tasks')).body.text, new RegExp(`^${s1} \\[To Do\\]`));

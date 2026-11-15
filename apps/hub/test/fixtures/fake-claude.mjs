@@ -9,6 +9,10 @@ if (process.argv.includes('--version')) {
 if (process.argv.includes('-p')) {
   const prompt = process.argv[process.argv.indexOf('-p') + 1] ?? '';
   const mode = process.argv[process.argv.indexOf('--permission-mode') + 1];
+  if (prompt.includes('VERDICT') && process.env.FAKE_REVIEW_VERDICT) {
+    console.log(`VERDICT: ${process.env.FAKE_REVIEW_VERDICT}\n1. met\n(model ${process.argv[process.argv.indexOf('--model') + 1]})`);
+    process.exit(0);
+  }
   console.log(`## Summary\nFake analysis (mode ${mode}, model ${process.argv.includes('--model') ? process.argv[process.argv.indexOf('--model') + 1] : 'default'}, cwd ${process.cwd()})\n${prompt.split('\n').find((l) => l.startsWith('Review #')) ?? ''}`);
   process.exit(0);
 }

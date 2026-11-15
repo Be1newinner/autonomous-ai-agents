@@ -1,4 +1,5 @@
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { buildBrief } from './brief.ts';
 import { join } from 'node:path';
 import type { Agent, Project, SkillInfo } from '@crew/shared/types';
 import { crewHome, paths } from '@crew/shared';
@@ -102,6 +103,13 @@ export function writeAgentFiles(
     lead: leadTpl,
     skills: skillsSection(agent, allSkills),
     jira: jiraSection(project, agent),
+    brief: (() => {
+      const b = buildBrief(project.repoPath, project.name);
+      return b ? `## Project brief\nStart here instead of exploring from scratch; read the code only where the task needs it.\n${b}\n` : '';
+    })(),
+    root: project.settings.rootBranch
+      ? `## Root branch\nThis project has a root branch, \`${project.settings.rootBranch}\`. Every agent's worktree, yours included, was created from it. Branch only from it, and don't base work on any other branch.\n`
+      : '',
     notes: agent.personaNotes ? `## Notes from the human\n${agent.personaNotes}\n` : '',
   });
   writeFileSync(join(dir, 'system-prompt.md'), systemPrompt);
@@ -135,7 +143,8 @@ function jiraSection(project: Project, agent: Agent): string {
     return `## Jira (project ${key}, you act as ${agent.jira?.displayName ?? project.jira.adminName})
 Tools: \`jira_backlog\`, \`jira_assign\`, \`jira_create\`, \`jira_get\`, \`jira_comment\`, \`jira_transition\`.
 - Check \`jira_backlog\` for open work, then assign each issue to the teammate whose role and skills fit best with \`jira_assign\` (only teammates with a Jira account can be assigned; \`list_agents\` shows who has one). Keep one active task per teammate unless the human says otherwise.
-- Include a short note with each assignment: goal, relevant files, acceptance criteria, who to coordinate with.
+- Every task needs \`acceptance\` (what must be true for it to count as done, each item checkable) on \`jira_assign\`, or \`acceptance_criteria\` on \`jira_create\`. Add a short \`note\` (goal, who to coordinate with).
+- Give each task a \`scope\`: the files or folders it will touch. Crew warns you when two open tasks overlap; sequence or re-scope them instead of letting two developers edit the same files.
 - If an issue is too big for one agent, split it with \`jira_create\` and assign the parts.
 - Review work that reaches "In Review"; only you or the human move issues to Done.
 `;
@@ -151,6 +160,7 @@ You work only on Jira issues assigned to your account. Tools: \`jira_next_task\`
 - One issue at a time. Each issue gets its own worktree and branch; Crew restarts you there with the full ticket when you start it.
 - ${auto ? 'Crew picks your next assigned issue automatically when you start and after you finish one. If you have no current task (for example after an assignment message), call `jira_next_task`.' : 'When you have no current task, call `jira_next_task` (or `jira_my_tasks` then `jira_start`).'} End your turn right after starting an issue.
 - Keep the issue's status accurate: it's moved to In Progress when you start; post short progress notes with \`jira_comment\`.
-- When the work is committed on your branch, move the issue to "In Review" with \`jira_transition\`. Crew tells the Project Manager${auto ? ' and gives you your next issue' : ''}. Only the Project Manager or the human closes issues.
+- The acceptance criteria are your definition of done: check each one before you hand over, and stay inside the task's scope.
+- When the work is committed on your branch, move the issue to "In Review" with \`jira_transition\`. Crew first checks that everything is committed${project.settings.verifyCommands.length ? ` and runs ${project.settings.verifyCommands.map((c) => '\`' + c + '\`').join(', ')}` : ''}; if that fails the issue stays where it is and you get the output, so fix it and try again. Crew tells the Project Manager${auto ? ' and gives you your next issue' : ''}. Only the Project Manager or the human closes issues.
 `;
 }

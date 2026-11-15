@@ -1,0 +1,42 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const { verifyWork } = await import('../src/verify.ts');
+
+const repo = mkdtempSync(join(tmpdir(), 'crew-verify-'));
+const g = (...a) => execFileSync('git', ['-c', 'user.email=t@e.st', '-c', 'user.name=t', ...a], { cwd: repo });
+execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+writeFileSync(join(repo, 'a.txt'), '1');
+g('add', '.');
+g('commit', '-q', '-m', 'init');
+
+test('clean worktree with no checks passes; untracked files are ignored', async () => {
+  writeFileSync(join(repo, '.env.local'), 'SECRET=1');
+  assert.deepEqual(await verifyWork(repo, []), { ok: true, report: '' });
+});
+
+test('uncommitted tracked changes are refused', async () => {
+  writeFileSync(join(repo, 'a.txt'), '2');
+  const r = await verifyWork(repo, []);
+  assert.equal(r.ok, false);
+  assert.match(r.report, /uncommitted changes \(a\.txt\)/);
+  g('checkout', '--', 'a.txt');
+});
+
+test('a failing check reports its command and output; passing checks continue', async () => {
+  const bad = await verifyWork(repo, ['true', 'echo "3 tests failed" && exit 3', 'echo never']);
+  assert.equal(bad.ok, false);
+  assert.match(bad.report, /`echo "3 tests failed" && exit 3` failed \(exit 3\)[\s\S]*3 tests failed/);
+  assert.doesNotMatch(bad.report, /never/);
+  assert.equal((await verifyWork(repo, ['true', 'test -f a.txt'])).ok, true);
+});
+
+test('a hanging check is killed at the timeout', async () => {
+  const r = await verifyWork(repo, ['sleep 30'], 300);
+  assert.equal(r.ok, false);
+  assert.match(r.report, /timed out/);
+});

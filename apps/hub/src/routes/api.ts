@@ -3,7 +3,7 @@ import { basename } from 'node:path';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { DEFAULT_PROJECT_SETTINGS, type CrewDb } from '@crew/db';
-import { GitError, branchExists, changedPaths, defaultBaseBranch, inspectRepo, listBranches, safeName, worktreeDiff } from '@crew/git-worktrees';
+import { GitError, isValidBranchName, branchExists, changedPaths, defaultBaseBranch, inspectRepo, listBranches, safeName, worktreeDiff } from '@crew/git-worktrees';
 import { HttpError, type AgentManager } from '../agents.ts';
 import { HUMAN, type Messaging } from '../messaging.ts';
 import { VERSION } from '../config.ts';
@@ -92,6 +92,10 @@ const projectPatchSchema = z.object({
       defaultPermissionMode: permissionMode.optional(),
       autoStartLead: z.boolean().optional(),
       autoPickTasks: z.boolean().optional(),
+      rootBranch: z.string().max(200).nullish(),
+      verifyCommands: z.array(z.string().max(1000)).max(10).optional(),
+      requireAcceptance: z.boolean().optional(),
+      reviewBeforeMerge: z.boolean().optional(),
     })
     .optional(),
 });
@@ -118,6 +122,12 @@ export function apiRouter(db: CrewDb, agents: AgentManager, messaging: Messaging
   async function checkAgentBranch(p: Project, b: { baseBranch?: string | null }) {
     if (b.baseBranch === undefined) return;
     b.baseBranch = b.baseBranch?.trim() || null;
+    if (b.baseBranch && p.settings.rootBranch && b.baseBranch !== p.settings.rootBranch) {
+      throw new HttpError(
+        400,
+        `This project has a root branch ("${p.settings.rootBranch}"): every agent's worktree is created from it, so agents can't start from another branch. Clear the root branch in Settings first.`,
+      );
+    }
     if (b.baseBranch && !(await branchExists(p.repoPath, b.baseBranch))) {
       throw new HttpError(400, `There's no branch called "${b.baseBranch}" in this repository (locally or on origin).`);
     }
@@ -167,7 +177,7 @@ export function apiRouter(db: CrewDb, agents: AgentManager, messaging: Messaging
     }
     return baseOk.get(p.id + p.baseBranch)!.ok;
   };
-  const withMeta = (p: Project) => ({ ...p, agents: agents.views(p.id), config: config.status(p.id), baseBranchOk: baseBranchOk(p) });
+  const withMeta = (p: Project) => ({ ...p, agents: agents.views(p.id), config: config.status(p.id), baseBranchOk: p.settings.rootBranch ? true : baseBranchOk(p) });
 
   const project = (id: string) => {
     const p = db.getProject(id);
@@ -297,6 +307,7 @@ export function apiRouter(db: CrewDb, agents: AgentManager, messaging: Messaging
       branches: await listBranches(p.repoPath),
       suggested: await defaultBaseBranch(p.repoPath),
       current: p.baseBranch,
+      rootBranch: p.settings.rootBranch,
       // Where agents without a picked branch really start (after any fallback).
       defaultBranch: await agents.projectDefaultBranch(p),
       leadBranch: await (async () => {
@@ -313,6 +324,18 @@ export function apiRouter(db: CrewDb, agents: AgentManager, messaging: Messaging
       throw new HttpError(400, `There's no branch called "${b.baseBranch}" in this repository (locally or on origin).`);
     }
     if (b.baseBranch) baseOk.delete(p.id + b.baseBranch);
+    if (b.settings && 'rootBranch' in b.settings) {
+      const root = b.settings.rootBranch?.trim() || null;
+      if (root) {
+        if (!(await isValidBranchName(p.repoPath, root))) {
+          throw new HttpError(400, `"${root}" isn't a valid git branch name (no spaces or special characters). Try "${root.trim().toLowerCase().replace(/[^a-z0-9._/-]+/g, '-')}".`);
+        }
+        if (!(await branchExists(p.repoPath, root))) {
+          throw new HttpError(400, `There's no branch called "${root}" in this repository (locally or on origin). Create it first.`);
+        }
+      }
+      b.settings.rootBranch = root;
+    }
     const updated = db.updateProject(p.id, b)!;
     db.audit(HUMAN, 'project.update', p.id, b);
     config.scheduleWrite(p.id);
@@ -537,6 +560,35 @@ export function apiRouter(db: CrewDb, agents: AgentManager, messaging: Messaging
   r.get('/projects/:id/history', (req, res) => {
     const p = project(req.params.id);
     res.json(historyItems(p.id, db.listProjectSessions(p.id)));
+  });
+
+  /** Token usage per agent and per task, summed over their sessions. */
+  r.get('/projects/:id/usage', (req, res) => {
+    const p = project(req.params.id);
+    const sessions = db.listProjectSessions(p.id, 5000);
+    const sum = () => ({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, turns: 0, sessions: 0 });
+    const add = (t: ReturnType<typeof sum>, s: (typeof sessions)[number]) => {
+      t.inputTokens += s.inputTokens;
+      t.outputTokens += s.outputTokens;
+      t.cacheReadTokens += s.cacheReadTokens;
+      t.cacheCreationTokens += s.cacheCreationTokens;
+      t.turns += s.turns;
+      t.sessions++;
+    };
+    const total = sum();
+    const byAgent = new Map<string, ReturnType<typeof sum>>();
+    const byTask = new Map<string, ReturnType<typeof sum>>();
+    for (const s of sessions) {
+      add(total, s);
+      const h = db.getAgent(s.agentId)?.handle ?? '?';
+      add(byAgent.get(h) ?? byAgent.set(h, sum()).get(h)!, s);
+      if (s.taskKey) add(byTask.get(s.taskKey) ?? byTask.set(s.taskKey, sum()).get(s.taskKey)!, s);
+    }
+    res.json({
+      total,
+      byAgent: [...byAgent].map(([handle, u]) => ({ handle, ...u })),
+      byTask: [...byTask].map(([taskKey, u]) => ({ taskKey, ...u })),
+    });
   });
 
   /** The saved terminal output of one past session (raw, for a terminal to replay). */

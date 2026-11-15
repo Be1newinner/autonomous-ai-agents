@@ -247,6 +247,17 @@ export function issueLine(i: JiraIssueSummary, who?: string) {
   return `${i.key} [${i.status}]${meta ? ` (${meta})` : ''} ${i.summary}${who !== undefined ? ` (assignee: ${who})` : ''}`;
 }
 
+/**
+ * Short form for quick lookups: the facts and a trimmed description, no links or comments.
+ * Costs a fraction of `issueText`; the agent asks for the full ticket only when it needs it.
+ */
+export function issueBrief(i: JiraIssueDetail, maxDescription = 1200) {
+  const d = i.description.trim();
+  const body = d.length > maxDescription ? `${d.slice(0, maxDescription)}\n… (${d.length - maxDescription} more characters; call jira_get with full=true for everything)` : d || '(no description)';
+  const who = i.assigneeName ?? 'unassigned';
+  return `${i.key}: ${i.summary}\n${i.status} · ${i.priority ?? '-'} · ${who}\n\n${body}`;
+}
+
 /** Full text form of an issue, given to an agent when it starts the task. */
 export function issueText(i: JiraIssueDetail) {
   const parts = [

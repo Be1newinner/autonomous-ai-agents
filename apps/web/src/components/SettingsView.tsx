@@ -98,6 +98,7 @@ function GeneralCard({ project, onChanged }: { project: ProjectFull; onChanged: 
   const s = project.settings;
   const [name, setName] = useState(project.name);
   const [baseBranch, setBaseBranch] = useState(project.baseBranch);
+  const [rootBranch, setRootBranch] = useState(s.rootBranch ?? '');
   const [defaultModel, setDefaultModel] = useState(s.defaultModel ?? '');
   const [defaultSubagentModel, setDefaultSubagentModel] = useState(s.defaultSubagentModel ?? '');
   const [defaultPermissionMode, setDefaultPermissionMode] = useState<string>(s.defaultPermissionMode);
@@ -105,6 +106,9 @@ function GeneralCard({ project, onChanged }: { project: ProjectFull; onChanged: 
   const [autoPickTasks, setAutoPickTasks] = useState(s.autoPickTasks);
   const [copy, setCopy] = useState(s.worktreeCopy.join('\n'));
   const [setup, setSetup] = useState(s.worktreeSetup.join('\n'));
+  const [verify, setVerify] = useState((s.verifyCommands ?? []).join('\n'));
+  const [requireAcceptance, setRequireAcceptance] = useState(s.requireAcceptance ?? true);
+  const [reviewBeforeMerge, setReviewBeforeMerge] = useState(s.reviewBeforeMerge ?? true);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [branches, setBranches] = useState<{ branches: string[]; suggested: string | null } | null>(null);
@@ -128,8 +132,12 @@ function GeneralCard({ project, onChanged }: { project: ProjectFull; onChanged: 
           defaultPermissionMode,
           autoStartLead,
           autoPickTasks,
+          rootBranch: rootBranch.trim() || null,
           worktreeCopy: lines(copy),
           worktreeSetup: lines(setup),
+          verifyCommands: lines(verify),
+          requireAcceptance,
+          reviewBeforeMerge,
         },
       });
       setSaved(true);
@@ -161,6 +169,20 @@ function GeneralCard({ project, onChanged }: { project: ProjectFull; onChanged: 
               <input className={inputCls} value={baseBranch} onChange={(e) => setBaseBranch(e.target.value)} />
             )}
             {baseMissing && <span className="mt-1 block text-[11px] text-red-300">This branch doesn't exist any more, so agents can't start. Pick another and Save.</span>}
+          </Field>
+          <Field
+            label="Root branch"
+            hint="Strict: every agent's worktree, the Project Manager's included, is created from this branch only. Agents can't pick another. Leave empty for the flexible behaviour. Applies to worktrees created from now on."
+          >
+            <select className={inputCls} value={rootBranch} onChange={(e) => setRootBranch(e.target.value)}>
+              <option value="">None (flexible)</option>
+              {rootBranch && branches && !branches.branches.includes(rootBranch) && <option value={rootBranch}>{rootBranch} (no longer exists!)</option>}
+              {(branches?.branches ?? []).map((b) => (
+                <option key={b} value={b}>
+                  {b}
+                </option>
+              ))}
+            </select>
           </Field>
           <Field label="Default main agent model">
             <select className={inputCls} value={defaultModel} onChange={(e) => setDefaultModel(e.target.value)}>
@@ -208,6 +230,20 @@ function GeneralCard({ project, onChanged }: { project: ProjectFull; onChanged: 
             <textarea className={`${inputCls} h-20 font-mono text-xs`} value={setup} onChange={(e) => setSetup(e.target.value)} placeholder="pnpm install" />
           </Field>
         </div>
+        <Field
+          label="Checks before a task can go to review"
+          hint="One shell command per line (e.g. pnpm typecheck, pnpm test). They run in the developer's worktree; a failure sends the output back to the developer. The work must also be committed."
+        >
+          <textarea className={`${inputCls} h-16 font-mono text-xs`} value={verify} onChange={(e) => setVerify(e.target.value)} placeholder="pnpm typecheck&#10;pnpm test" />
+        </Field>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={requireAcceptance} onChange={(e) => setRequireAcceptance(e.target.checked)} />
+          Every task needs acceptance criteria before it can be assigned
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={reviewBeforeMerge} onChange={(e) => setReviewBeforeMerge(e.target.checked)} />
+          A cheap model checks the diff against the acceptance criteria before the Project Manager merges
+        </label>
         <ErrorText>{error}</ErrorText>
         <div className="flex items-center justify-end gap-2">
           {saved && <span className="text-xs text-emerald-300">Saved to crew.json</span>}

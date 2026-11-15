@@ -26,6 +26,10 @@ export const DEFAULT_PROJECT_SETTINGS: ProjectSettings = {
   defaultPermissionMode: 'manual',
   autoStartLead: true,
   autoPickTasks: true,
+  rootBranch: null,
+  verifyCommands: [],
+  requireAcceptance: true,
+  reviewBeforeMerge: true,
 };
 
 function parseSettings(raw: unknown): ProjectSettings {
@@ -103,6 +107,13 @@ function toTask(r: Row): Task {
     url: String(r.url),
     updatedAt: String(r.updated_at),
   };
+}
+
+export interface TaskMeta {
+  /** What "done" means, one criterion per entry. */
+  acceptance: string[];
+  /** Paths (files or folders) the task is expected to touch. */
+  scope: string[];
 }
 
 export type TaskInput = Omit<Task, 'projectId' | 'agentId'>;
@@ -417,6 +428,12 @@ export class CrewDb {
     this.sql.prepare('UPDATE sessions SET transcript_path = ? WHERE id = ?').run(transcriptPath, sessionRowId);
   }
 
+  setSessionUsage(id: string, u: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheCreationTokens: number; turns: number; contextTokens: number }) {
+    this.sql
+      .prepare('UPDATE sessions SET input_tokens = ?, output_tokens = ?, cache_read_tokens = ?, cache_creation_tokens = ?, turns = ?, context_tokens = ? WHERE id = ?')
+      .run(u.inputTokens, u.outputTokens, u.cacheReadTokens, u.cacheCreationTokens, u.turns, u.contextTokens, id);
+  }
+
   endSession(id: string, exitCode: number | null) {
     this.sql.prepare('UPDATE sessions SET ended_at = ?, exit_code = ? WHERE id = ?').run(now(), exitCode, id);
   }
@@ -430,6 +447,7 @@ export class CrewDb {
     return {
       claudeSessionId: String(r.claude_session_id),
       transcriptPath: r.transcript_path == null ? null : String(r.transcript_path),
+      contextTokens: Number(r.context_tokens ?? 0),
     };
   }
 
@@ -575,6 +593,41 @@ export class CrewDb {
     if (sets.length) this.sql.prepare(`UPDATE tasks SET ${sets.join(', ')} WHERE project_id = ? AND key = ?`).run(...vals, projectId, key);
   }
 
+  getTaskMeta(projectId: string, key: string): TaskMeta {
+    const r = this.sql.prepare('SELECT acceptance, scope FROM task_meta WHERE project_id = ? AND key = ?').get(projectId, key) as Row | undefined;
+    return { acceptance: JSON.parse(String(r?.acceptance ?? '[]')), scope: JSON.parse(String(r?.scope ?? '[]')) };
+  }
+
+  /** Sets what "done" means and/or the files a task may touch. Fields left out are kept. */
+  setTaskMeta(projectId: string, key: string, patch: Partial<TaskMeta>) {
+    const cur = this.getTaskMeta(projectId, key);
+    const next = { acceptance: patch.acceptance ?? cur.acceptance, scope: patch.scope ?? cur.scope };
+    this.sql
+      .prepare(
+        `INSERT INTO task_meta (project_id, key, acceptance, scope) VALUES (?, ?, ?, ?)
+         ON CONFLICT(project_id, key) DO UPDATE SET acceptance = excluded.acceptance, scope = excluded.scope`,
+      )
+      .run(projectId, key, JSON.stringify(next.acceptance), JSON.stringify(next.scope));
+  }
+
+  /** Scopes of every task that has one, with the task's current status (for overlap checks). */
+  listTaskScopes(projectId: string): { key: string; scope: string[]; statusCategory: string | null; assigneeName: string | null }[] {
+    return (
+      this.sql
+        .prepare(
+          `SELECT m.key, m.scope, t.status_category, t.assignee_name FROM task_meta m
+           LEFT JOIN tasks t ON t.project_id = m.project_id AND t.key = m.key
+           WHERE m.project_id = ? AND m.scope != '[]'`,
+        )
+        .all(projectId) as Row[]
+    ).map((r) => ({
+      key: String(r.key),
+      scope: JSON.parse(String(r.scope)),
+      statusCategory: r.status_category == null ? null : String(r.status_category),
+      assigneeName: r.assignee_name == null ? null : String(r.assignee_name),
+    }));
+  }
+
   listTasks(projectId: string): Task[] {
     const rows = this.sql
       .prepare(
@@ -661,6 +714,11 @@ export interface SessionRecord {
   endedAt: string | null;
   exitCode: number | null;
   logPath: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheCreationTokens: number;
+  turns: number;
 }
 
 function toSessionRecord(r: Row): SessionRecord {
@@ -674,5 +732,10 @@ function toSessionRecord(r: Row): SessionRecord {
     endedAt: r.ended_at == null ? null : String(r.ended_at),
     exitCode: r.exit_code == null ? null : Number(r.exit_code),
     logPath: r.log_path == null ? null : String(r.log_path),
+    inputTokens: Number(r.input_tokens ?? 0),
+    outputTokens: Number(r.output_tokens ?? 0),
+    cacheReadTokens: Number(r.cache_read_tokens ?? 0),
+    cacheCreationTokens: Number(r.cache_creation_tokens ?? 0),
+    turns: Number(r.turns ?? 0),
   };
 }

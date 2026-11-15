@@ -49,9 +49,7 @@ server.registerTool(
 server.registerTool(
   'send_message',
   {
-    description:
-      'Send a direct message to a teammate. Does not wait for an answer. Use `ask` when you need a reply before continuing. ' +
-      'Use to="human" to message the person running Crew.',
+    description: 'Message a teammate without waiting (use `ask` if you need the answer). to="human" reaches the person running Crew.',
     inputSchema: {
       to: z.string().describe('Teammate handle without the @, or "human"'),
       body: z.string().min(1).describe('Message text. Be specific and self-contained.'),
@@ -64,9 +62,7 @@ server.registerTool(
 server.registerTool(
   'ask',
   {
-    description:
-      'Ask a teammate a question and wait for their reply (up to timeout_s, default 180). ' +
-      'Returns their answer, or a timeout notice so you can carry on and check read_inbox later.',
+    description: 'Ask a teammate a question and wait for the reply (timeout_s, default 180). On timeout, carry on and check read_inbox later.',
     inputSchema: {
       to: z.string().describe('Teammate handle without the @'),
       question: z.string().min(1),
@@ -89,15 +85,6 @@ server.registerTool(
 );
 
 server.registerTool(
-  'broadcast',
-  {
-    description: 'Post a short update to every teammate. Use sparingly: decisions, contract changes, "main is broken".',
-    inputSchema: { body: z.string().min(1) },
-  },
-  async (args) => run('broadcast', args),
-);
-
-server.registerTool(
   'read_inbox',
   {
     description: 'Read messages sent to you. Marks them as read.',
@@ -112,9 +99,8 @@ server.registerTool(
   'request_review',
   {
     description:
-      'Ask the human for a decision you need before you can continue (a design choice, an unclear requirement, a risky or irreversible change). ' +
-      'It appears in the Reviews list with your name, branch and task. Describe the question in detail, give 2–6 concrete options with pros and cons, ' +
-      'and your suggestion with reasons. The decision arrives later as a message from the human; meanwhile continue with work that does not depend on it, or end your turn.',
+      'Ask the human for a decision you need to continue (design choice, unclear requirement, risky change). Give 2–6 options with pros/cons and your suggestion. ' +
+      'The answer arrives later as a message; meanwhile do independent work or end your turn.',
     inputSchema: {
       title: z.string().min(3).describe('Short title, e.g. "Store sessions in Redis or Postgres?"'),
       question: z.string().min(10).describe('The decision needed, in detail: what, why it matters, what is blocked'),
@@ -139,8 +125,7 @@ server.registerTool(
 server.registerTool(
   'notify_human',
   {
-    description:
-      'Get the attention of the person running Crew: a decision only they can make, missing access, or you are stuck. Shows a notification in the UI.',
+    description: 'Notify the human: missing access, or you are stuck.',
     inputSchema: {
       body: z.string().min(1),
       urgency: z.enum(['low', 'normal', 'high']).optional(),
@@ -172,7 +157,10 @@ if (manifest?.jira) {
 
   server.registerTool(
     'jira_get',
-    { description: 'Read a Jira issue: summary, description, status, assignee, links and recent comments.', inputSchema: { key } },
+    {
+      description: 'Read a Jira issue: summary, status, assignee and a trimmed description. Pass full=true for links and comments too.',
+      inputSchema: { key, full: z.boolean().optional() },
+    },
     async (args) => run('jira_get', args, 30_000),
   );
   server.registerTool(
@@ -206,9 +194,7 @@ if (manifest?.jira) {
     server.registerTool(
       'jira_start',
       {
-        description:
-          'Start work on a Jira issue assigned to you: moves it to In Progress, then Crew restarts you in a fresh git worktree ' +
-          'for that issue with the full ticket. End your turn right after calling this.',
+        description: 'Start a Jira issue assigned to you: Crew restarts you in its own worktree with the full ticket. End your turn after calling.',
         inputSchema: { key },
       },
       async (args) => run('jira_start', args, 30_000),
@@ -216,9 +202,7 @@ if (manifest?.jira) {
     server.registerTool(
       'jira_next_task',
       {
-        description:
-          'Pick your next Jira issue (in-progress first, then highest priority) and start it, exactly like jira_start. ' +
-          'Use when you have no current task. End your turn right after calling this.',
+        description: 'Start your next Jira issue (in-progress first, then priority), like jira_start. Use when you have no task. End your turn after calling.',
         inputSchema: {},
       },
       async () => run('jira_next_task', {}, 30_000),
@@ -244,7 +228,9 @@ if (manifest?.jira) {
         inputSchema: {
           key,
           agent: z.string().describe('Teammate handle without @, or "none"'),
-          note: z.string().optional().describe('Context for the teammate: goal, files, acceptance criteria, who to talk to'),
+          note: z.string().optional().describe('Context for the teammate: goal, who to talk to'),
+          acceptance: z.array(z.string()).optional().describe('Acceptance criteria: what must be true for this to be done, one checkable item each. Required unless the issue already lists them.'),
+          scope: z.array(z.string()).optional().describe('Repo paths (files or folders) this task will touch. Crew warns if another open task overlaps.'),
         },
       },
       async (args) => run('jira_assign', args, 30_000),
@@ -258,6 +244,8 @@ if (manifest?.jira) {
           description: z.string().optional(),
           type: z.string().optional().describe('Issue type name, default "Task"'),
           labels: z.array(z.string()).optional(),
+          acceptance_criteria: z.array(z.string()).optional().describe('What must be true for this to be done, one checkable item each (required)'),
+          scope: z.array(z.string()).optional().describe('Repo paths this task will touch'),
         },
       },
       async (args) => run('jira_create', args, 30_000),
@@ -265,16 +253,26 @@ if (manifest?.jira) {
   }
 }
 
+if (manifest?.isLead) server.registerTool(
+  'broadcast',
+  {
+    description: 'Post a short update to every teammate. Use sparingly: decisions, contract changes, "main is broken".',
+    inputSchema: { body: z.string().min(1) },
+  },
+  async (args) => run('broadcast', args),
+);
+
 if (manifest?.isLead) {
   server.registerTool(
     'merge_task',
     {
       description:
-        "Merge a developer's finished task branch into YOUR OWN branch (a merge commit), after you've reviewed it. " +
-        'Needs your worktree clean. On conflicts nothing changes and the files are listed, so ask the developer to resolve them and retry.',
+        "Merge a developer's finished task branch into YOUR OWN branch. A cheap model first checks the diff against the acceptance criteria and blocks the merge on a clear FAIL. " +
+        'Needs your worktree clean. On conflicts nothing changes and the files are listed.',
       inputSchema: {
         agent: z.string().describe('Developer handle without @'),
         task_key: z.string().describe('The task that was finished, e.g. SHOP-12'),
+        skip_review: z.boolean().optional().describe('Merge even though the pre-merge review failed (only if you disagree with it)'),
       },
     },
     async (args) => run('merge_task', args, 60_000),
