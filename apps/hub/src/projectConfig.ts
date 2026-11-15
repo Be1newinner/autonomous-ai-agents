@@ -46,6 +46,14 @@ export const configSchema = z.object({
       verify: z.array(z.string()).optional(),
       requireAcceptance: z.boolean().optional(),
       reviewBeforeMerge: z.boolean().optional(),
+      scopeMode: z.enum(['off', 'warn', 'block']).optional(),
+      testsMode: z.enum(['off', 'warn', 'block']).optional(),
+      requireReport: z.boolean().optional(),
+      postMergeChecks: z.boolean().optional(),
+      maxAttempts: z.number().int().min(0).max(20).optional(),
+      taskTokenBudget: z.number().int().min(0).optional(),
+      agentTokenBudget: z.number().int().min(0).optional(),
+      approvePlans: z.boolean().optional(),
     })
     .optional(),
   team: z
@@ -120,7 +128,19 @@ export class ProjectConfigService {
       baseBranch: p.baseBranch,
       ...(s.rootBranch ? { rootBranch: s.rootBranch } : {}),
       worktrees: { copy: s.worktreeCopy, setup: s.worktreeSetup },
-      quality: { verify: s.verifyCommands, requireAcceptance: s.requireAcceptance, reviewBeforeMerge: s.reviewBeforeMerge },
+      quality: {
+        verify: s.verifyCommands,
+        requireAcceptance: s.requireAcceptance,
+        reviewBeforeMerge: s.reviewBeforeMerge,
+        scopeMode: s.scopeMode,
+        testsMode: s.testsMode,
+        requireReport: s.requireReport,
+        postMergeChecks: s.postMergeChecks,
+        maxAttempts: s.maxAttempts,
+        taskTokenBudget: s.taskTokenBudget,
+        agentTokenBudget: s.agentTokenBudget,
+        approvePlans: s.approvePlans,
+      },
       team: { questionsViaPm: s.questionsViaPm, rhythm: s.rhythm },
       defaults: {
         model: s.defaultModel,
@@ -224,6 +244,11 @@ export class ProjectConfigService {
         ...(cfg.quality?.reviewBeforeMerge !== undefined ? { reviewBeforeMerge: cfg.quality.reviewBeforeMerge } : {}),
         ...(cfg.team?.questionsViaPm !== undefined ? { questionsViaPm: cfg.team.questionsViaPm } : {}),
         ...(cfg.team?.rhythm !== undefined ? { rhythm: cfg.team.rhythm } : {}),
+        ...Object.fromEntries(
+          (['scopeMode', 'testsMode', 'requireReport', 'postMergeChecks', 'maxAttempts', 'taskTokenBudget', 'agentTokenBudget', 'approvePlans'] as const)
+            .filter((k) => cfg.quality?.[k] !== undefined)
+            .map((k) => [k, cfg.quality![k]]),
+        ),
         ...(cfg.worktrees?.copy ? { worktreeCopy: cfg.worktrees.copy } : {}),
         ...(cfg.worktrees?.setup ? { worktreeSetup: cfg.worktrees.setup } : {}),
         ...(cfg.defaults && 'model' in cfg.defaults ? { defaultModel: cfg.defaults.model ?? null } : {}),

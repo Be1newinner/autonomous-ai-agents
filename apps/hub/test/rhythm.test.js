@@ -74,7 +74,7 @@ async function waitFor(fn, ms = 8000) {
   }
   throw new Error('timed out');
 }
-const note = (what) => `${what}: done, covered by its test. Nothing left, no assumptions.`;
+const report = (what) => ({ summary: `${what}: implemented`, verification: 'ran its test', criteria: [] });
 
 test('the round brief carries what the next PM session needs', () => {
   const p = roundPrompt({
@@ -146,7 +146,7 @@ test('developers wait for each other; the PM restarts fresh once every task is m
   await internal(tV, '/hooks/SessionStart');
 
   // Orion finishes first: no next task, it waits; the PM hears where the round stands.
-  const done = await internal(tO, '/mcp/jira_transition', { key: o1, to: 'In Review', handover: note('Orders API') });
+  const done = await internal(tO, '/mcp/jira_transition', { key: o1, to: 'In Review', report: report('Orders API') });
   assert.equal(done.status, 200, JSON.stringify(done.body));
   assert.match(done.body.text, /Rhythm mode[\s\S]*end your turn now and wait/);
   assert.equal(fake.issues.get(o2).status, 'To Do');
@@ -165,7 +165,7 @@ test('developers wait for each other; the PM restarts fresh once every task is m
   assert.equal(launch(pm.handle).env.CREW_SESSION_TOKEN, tPm, 'PM not restarted while a developer is working');
 
   // Vega finishes, the PM merges it and ends its turn: round 2 starts in a fresh PM session.
-  assert.equal((await internal(tV, '/mcp/jira_transition', { key: v1, to: 'In Review', handover: note('Orders page') })).status, 200);
+  assert.equal((await internal(tV, '/mcp/jira_transition', { key: v1, to: 'In Review', report: report('Orders page') })).status, 200);
   await internal(tPm, '/hooks/UserPromptSubmit', { prompt: 'review' });
   assert.match((await internal(tPm, '/mcp/merge_task', { agent: 'vega', task_key: v1 })).body.text, /merged/i);
   await internal(tPm, '/hooks/Stop');

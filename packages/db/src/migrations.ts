@@ -167,7 +167,21 @@ export const migrations: string[] = [
   ALTER TABLE sessions ADD COLUMN context_tokens INTEGER NOT NULL DEFAULT 0;
   `,
 
-  /* 10: the developer's handover note when a task goes to review (sent to the PM and the pre-merge reviewer) */ `
+  /* 10: the developer's handover note (superseded by task_state.report in 11; the column is kept but unused) */ `
   ALTER TABLE task_meta ADD COLUMN handover TEXT;
+  `,
+
+  /* 11: per-task workflow state: the developer's completion report, and how many times the task
+         bounced back from the quality gate or the pre-merge review (for escalation) */ `
+  CREATE TABLE task_state (
+    project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    key         TEXT NOT NULL,
+    report      TEXT,
+    report_at   TEXT,
+    attempts    INTEGER NOT NULL DEFAULT 0,
+    escalated   INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (project_id, key)
+  );
+  CREATE INDEX audit_target ON audit_log(target);
   `,
 ];

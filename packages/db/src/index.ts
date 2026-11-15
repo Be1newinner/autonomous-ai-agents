@@ -32,6 +32,14 @@ export const DEFAULT_PROJECT_SETTINGS: ProjectSettings = {
   reviewBeforeMerge: true,
   questionsViaPm: true,
   rhythm: false,
+  scopeMode: 'warn',
+  testsMode: 'warn',
+  requireReport: true,
+  postMergeChecks: true,
+  maxAttempts: 3,
+  taskTokenBudget: 0,
+  agentTokenBudget: 0,
+  approvePlans: false,
 };
 
 function parseSettings(raw: unknown): ProjectSettings {
@@ -111,13 +119,33 @@ function toTask(r: Row): Task {
   };
 }
 
+/** What a developer says about finished work, checked per acceptance criterion. */
+export interface CompletionReport {
+  summary: string;
+  /** How it was verified (commands run, manual checks). */
+  verification: string;
+  criteria: { criterion: string; met: boolean; evidence: string }[];
+}
+
+export interface TaskState {
+  report: CompletionReport | null;
+  reportAt: string | null;
+  attempts: number;
+  escalated: boolean;
+}
+
+export interface TimelineEvent {
+  ts: string;
+  actor: string;
+  action: string;
+  detail: Record<string, unknown> | null;
+}
+
 export interface TaskMeta {
   /** What "done" means, one criterion per entry. */
   acceptance: string[];
   /** Paths (files or folders) the task is expected to touch. */
   scope: string[];
-  /** The developer's note when handing the task over for review: how each criterion is met, what's left. */
-  handover?: string;
 }
 
 export type TaskInput = Omit<Task, 'projectId' | 'agentId'>;
@@ -620,24 +648,69 @@ export class CrewDb {
   }
 
   getTaskMeta(projectId: string, key: string): TaskMeta {
-    const r = this.sql.prepare('SELECT acceptance, scope, handover FROM task_meta WHERE project_id = ? AND key = ?').get(projectId, key) as Row | undefined;
-    return {
-      acceptance: JSON.parse(String(r?.acceptance ?? '[]')),
-      scope: JSON.parse(String(r?.scope ?? '[]')),
-      ...(r?.handover ? { handover: String(r.handover) } : {}),
-    };
+    const r = this.sql.prepare('SELECT acceptance, scope FROM task_meta WHERE project_id = ? AND key = ?').get(projectId, key) as Row | undefined;
+    return { acceptance: JSON.parse(String(r?.acceptance ?? '[]')), scope: JSON.parse(String(r?.scope ?? '[]')) };
+  }
+
+  getTaskState(projectId: string, key: string): TaskState {
+    const r = this.sql.prepare('SELECT report, report_at, attempts, escalated FROM task_state WHERE project_id = ? AND key = ?').get(projectId, key) as Row | undefined;
+    let report: CompletionReport | null = null;
+    try {
+      report = r?.report ? JSON.parse(String(r.report)) : null;
+    } catch {}
+    return { report, reportAt: r?.report_at ? String(r.report_at) : null, attempts: Number(r?.attempts ?? 0), escalated: Boolean(r?.escalated) };
+  }
+
+  private ensureTaskState(projectId: string, key: string) {
+    this.sql.prepare('INSERT OR IGNORE INTO task_state (project_id, key) VALUES (?, ?)').run(projectId, key);
+  }
+
+  setTaskReport(projectId: string, key: string, report: CompletionReport) {
+    this.ensureTaskState(projectId, key);
+    this.sql.prepare('UPDATE task_state SET report = ?, report_at = ? WHERE project_id = ? AND key = ?').run(JSON.stringify(report), now(), projectId, key);
+  }
+
+  /** Counts one more bounce (failed gate or failed pre-merge review) and returns the new total. */
+  bumpTaskAttempts(projectId: string, key: string): number {
+    this.ensureTaskState(projectId, key);
+    this.sql.prepare('UPDATE task_state SET attempts = attempts + 1 WHERE project_id = ? AND key = ?').run(projectId, key);
+    return this.getTaskState(projectId, key).attempts;
+  }
+
+  /** A task that merged (or was reset by a human) starts over. */
+  resetTaskAttempts(projectId: string, key: string) {
+    this.sql.prepare('UPDATE task_state SET attempts = 0, escalated = 0 WHERE project_id = ? AND key = ?').run(projectId, key);
+  }
+
+  markTaskEscalated(projectId: string, key: string) {
+    this.ensureTaskState(projectId, key);
+    this.sql.prepare('UPDATE task_state SET escalated = 1 WHERE project_id = ? AND key = ?').run(projectId, key);
+  }
+
+  /** Everything that happened to a task, oldest first (from the audit log). */
+  taskTimeline(key: string, limit = 200): TimelineEvent[] {
+    const rows = this.sql
+      .prepare(`SELECT actor, action, payload, ts FROM audit_log WHERE target = ? OR payload LIKE ? ORDER BY id ASC LIMIT ?`)
+      .all(key, `%"task":"${key.replace(/[%_"\\]/g, '')}"%`, limit) as Row[];
+    return rows.map((r) => {
+      let detail: Record<string, unknown> | null = null;
+      try {
+        detail = r.payload ? JSON.parse(String(r.payload)) : null;
+      } catch {}
+      return { ts: String(r.ts), actor: String(r.actor), action: String(r.action), detail };
+    });
   }
 
   /** Sets what "done" means and/or the files a task may touch. Fields left out are kept. */
   setTaskMeta(projectId: string, key: string, patch: Partial<TaskMeta>) {
     const cur = this.getTaskMeta(projectId, key);
-    const next = { acceptance: patch.acceptance ?? cur.acceptance, scope: patch.scope ?? cur.scope, handover: patch.handover ?? cur.handover ?? null };
+    const next = { acceptance: patch.acceptance ?? cur.acceptance, scope: patch.scope ?? cur.scope };
     this.sql
       .prepare(
-        `INSERT INTO task_meta (project_id, key, acceptance, scope, handover) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(project_id, key) DO UPDATE SET acceptance = excluded.acceptance, scope = excluded.scope, handover = excluded.handover`,
+        `INSERT INTO task_meta (project_id, key, acceptance, scope) VALUES (?, ?, ?, ?)
+         ON CONFLICT(project_id, key) DO UPDATE SET acceptance = excluded.acceptance, scope = excluded.scope`,
       )
-      .run(projectId, key, JSON.stringify(next.acceptance), JSON.stringify(next.scope), next.handover);
+      .run(projectId, key, JSON.stringify(next.acceptance), JSON.stringify(next.scope));
   }
 
   /** Scopes of every task that has one, with the task's current status (for overlap checks). */

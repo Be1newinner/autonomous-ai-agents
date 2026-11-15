@@ -11,6 +11,21 @@ import { launcherConfigDir, wrappingLauncher } from './claudeInstalls.ts';
 import type { HubConfig } from './config.ts';
 
 export const REVIEW_MODEL = process.env.CREW_REVIEW_MODEL ?? 'haiku';
+/** Used instead of the cheap model for big or risky diffs, and as a second opinion when the cheap one can't decide. */
+export const REVIEW_STRONG_MODEL = process.env.CREW_REVIEW_STRONG_MODEL ?? 'sonnet';
+const BIG_DIFF_CHARS = 20_000;
+const BIG_DIFF_FILES = 15;
+/** Paths other code depends on: shared types, schemas, migrations, manifests. A mistake here spreads. */
+const CONTRACT_PATH = /(^|\/)(shared|contracts?|schemas?|migrations?)(\/|\.|$)|(^|\/)(types|schema)\.[a-z]+$|(^|\/)package\.json$/i;
+
+/** Picks the reviewer model: the cheap one by default, the stronger one when the diff is large or touches shared contracts. */
+export function pickReviewModel(stat: string, diffChars: number): { model: string; reason: string | null } {
+  const files = stat.split('\n').map((l) => l.split('|')[0]!.trim()).filter((f) => f && !/files? changed/.test(f));
+  if (diffChars > BIG_DIFF_CHARS || files.length > BIG_DIFF_FILES) return { model: REVIEW_STRONG_MODEL, reason: 'large diff' };
+  const hit = files.find((f) => CONTRACT_PATH.test(f));
+  if (hit) return { model: REVIEW_STRONG_MODEL, reason: `touches a shared contract (${hit})` };
+  return { model: REVIEW_MODEL, reason: null };
+}
 const REVIEW_TIMEOUT_MS = 4 * 60 * 1000;
 const MAX_DIFF_CHARS = 60_000;
 
@@ -26,7 +41,7 @@ export function parseVerdict(out: string): 'pass' | 'fail' | null {
   return m ? (m[1]!.toUpperCase() === 'PASS' ? 'pass' : 'fail') : null;
 }
 
-export function reviewPrompt(o: { project: string; taskKey: string; summary: string; criteria: string[]; handover?: string; stat: string; diff: string; truncated: boolean }): string {
+export function reviewPrompt(o: { project: string; taskKey: string; summary: string; criteria: string[]; stat: string; diff: string; truncated: boolean; report?: string }): string {
   const criteria = o.criteria.length
     ? o.criteria.map((c, i) => `${i + 1}. ${c}`).join('\n')
     : `(none were written down; judge the work against the task title: "${o.summary}")`;
@@ -35,8 +50,8 @@ Check the diff below against the acceptance criteria. Don't change anything. Don
 
 Acceptance criteria:
 ${criteria}
-${o.handover ? `\nThe developer's handover note (their claims; verify them against the diff, don't take them on trust):\n${o.handover.slice(0, 4000)}\n` : ''}
-Diff summary:
+
+${o.report ? `The developer's completion report. Treat every claim as unverified: check each against the diff and say which ones the diff doesn't support.\n${o.report}\n\n` : ''}Diff summary:
 ${o.stat}
 
 Diff${o.truncated ? ' (truncated; judge only what you can see and say so)' : ''}:
@@ -45,7 +60,7 @@ ${o.diff}
 Reply in this exact shape:
 VERDICT: PASS or VERDICT: FAIL
 Then one line per criterion: "met", "not met" or "can't tell from the diff", with a short reason.
-Then, if the handover note claims something the diff doesn't show, say which claim.
+Then, if the completion report claims something the diff doesn't show, say which claim.
 Then, only if something is wrong, list concrete problems (missing behaviour, obvious bugs, missing tests for new logic) with file paths.
 FAIL only when a criterion is clearly not met or there is a real bug. Be brief.`;
 }
@@ -88,7 +103,7 @@ export async function reviewTask(
   lead: Agent,
   project: Project,
   cwd: string,
-  info: { taskKey: string; summary: string; criteria: string[]; handover?: string; branch: string },
+  info: { taskKey: string; summary: string; criteria: string[]; branch: string; report?: string },
 ): Promise<TaskReviewResult> {
   const d = await diffFor(cwd, info.branch).catch(() => null);
   if (!d || !d.diff.trim()) return { verdict: 'inconclusive', text: 'There is no diff to review.' };
@@ -99,9 +114,21 @@ export async function reviewTask(
     mkdirSync(lead.claudeConfigDir, { recursive: true });
     env.CLAUDE_CONFIG_DIR = lead.claudeConfigDir;
   }
-  const prompt = reviewPrompt({ project: project.name, taskKey: info.taskKey, summary: info.summary, criteria: info.criteria, handover: info.handover, ...d });
-  const r = await run(bin, ['-p', prompt, '--permission-mode', 'plan', '--output-format', 'text', '--model', REVIEW_MODEL], cwd, env);
-  if (!r.ok || !r.out.trim()) return { verdict: 'inconclusive', text: `The reviewer couldn't run${r.err ? `: ${r.err.trim().slice(-300)}` : ''}.` };
-  const v = parseVerdict(r.out);
-  return { verdict: v ?? 'inconclusive', text: r.out.trim() };
+  const prompt = reviewPrompt({ project: project.name, taskKey: info.taskKey, summary: info.summary, criteria: info.criteria, report: info.report, ...d });
+  const pick = pickReviewModel(d.stat, d.diff.length);
+  const attempt = async (model: string): Promise<TaskReviewResult> => {
+    const r = await run(bin, ['-p', prompt, '--permission-mode', 'plan', '--output-format', 'text', '--model', model], cwd, env);
+    if (!r.ok || !r.out.trim()) return { verdict: 'inconclusive', text: `The reviewer couldn't run${r.err ? `: ${r.err.trim().slice(-300)}` : ''}.` };
+    const v = parseVerdict(r.out);
+    return { verdict: v ?? 'inconclusive', text: r.out.trim() };
+  };
+  let res = await attempt(pick.model);
+  // The cheap model couldn't decide: ask the stronger one before waving the merge through.
+  if (res.verdict === 'inconclusive' && pick.model !== REVIEW_STRONG_MODEL) {
+    const second = await attempt(REVIEW_STRONG_MODEL);
+    if (second.verdict !== 'inconclusive') res = { ...second, text: `${second.text}\n\n(second opinion from ${REVIEW_STRONG_MODEL}; ${pick.model} could not decide)` };
+  } else if (pick.reason && res.verdict !== 'inconclusive') {
+    res = { ...res, text: `${res.text}\n\n(reviewed with ${pick.model}: ${pick.reason})` };
+  }
+  return res;
 }

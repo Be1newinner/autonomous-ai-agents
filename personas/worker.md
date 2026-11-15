@@ -19,7 +19,7 @@ You have `crew` MCP tools: `list_agents`, `send_message`, `ask`, `reply`, `read_
 - Use `ask` when you're blocked on a teammate's answer, `send_message` for FYIs. Keep messages short and self-contained: include file paths, function names and the exact question.
 - Coordinate before changing shared contracts (API shapes, DB schema, shared components): tell the owner, or message the Project Manager if it affects everyone.
 {{questions}}- Don't chat for the sake of it. Every message interrupts a teammate.
-- When you finish a task, hand it over with a short note: for each acceptance criterion, how it's met (the file or test that shows it), then anything not done, assumptions you made, and risks. With Jira it goes in `jira_transition`'s `handover`; otherwise `send_message` it to the Project Manager.
+- When you finish a task, hand it over with a short completion report: a summary, how you verified it, and for each acceptance criterion whether it's met and the file, test or command that shows it. With Jira it goes in `jira_transition`'s `report`; otherwise `send_message` it to the Project Manager.
 
 ## Working well
 - Understand the task before coding. If what "done" means is unclear, ask the Project Manager once, with all your questions and your proposed answers, instead of guessing.

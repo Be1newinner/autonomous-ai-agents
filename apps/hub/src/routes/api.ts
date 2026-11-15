@@ -99,6 +99,14 @@ const projectPatchSchema = z.object({
       reviewBeforeMerge: z.boolean().optional(),
       questionsViaPm: z.boolean().optional(),
       rhythm: z.boolean().optional(),
+      scopeMode: z.enum(['off', 'warn', 'block']).optional(),
+      testsMode: z.enum(['off', 'warn', 'block']).optional(),
+      requireReport: z.boolean().optional(),
+      postMergeChecks: z.boolean().optional(),
+      maxAttempts: z.number().int().min(0).max(20).optional(),
+      taskTokenBudget: z.number().int().min(0).max(1e10).optional(),
+      agentTokenBudget: z.number().int().min(0).max(1e10).optional(),
+      approvePlans: z.boolean().optional(),
     })
     .optional(),
   /** Also switch every existing agent to `settings.defaultPermissionMode`. */
