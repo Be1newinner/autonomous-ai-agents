@@ -151,7 +151,11 @@ export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, mes
       // A developer handing its current task over for review: tell the PM, then move on.
       const finished = !a.isLead && key === db.getAgent(a.id)?.taskKey && (t.toCategory === 'done' || /review|qa|test/i.test(t.to));
       if (finished) {
-        tellLead(a, `@${a.handle} moved ${key} to "${t.to}". Please review it.`);
+        tellLead(
+          a,
+          `@${a.handle} moved ${key} to "${t.to}". Please review it. If it's good, merge it into your own branch with merge_task (agent "${a.handle}", task_key "${key}"); ` +
+            `if not, send it back to them with what's missing.`,
+        );
         const p = db.getProject(a.projectId)!;
         if (p.settings.autoPickTasks) {
           const next = await nextTask(a, key).catch(() => null);

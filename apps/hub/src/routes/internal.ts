@@ -7,10 +7,12 @@ import type { Agent } from '@crew/shared/types';
 import { HttpError, type AgentManager } from '../agents.ts';
 import { formatForAgent, isInterrupting, HUMAN, type Messaging } from '../messaging.ts';
 import { JiraError } from '@crew/jira';
+import type { ReviewService } from '../reviews.ts';
+import { questionFromTranscriptFile } from '../terminalQuestion.ts';
 
 type ToolFn = (a: Agent, body: unknown) => Promise<string> | string;
 
-export function internalRouter(db: CrewDb, agents: AgentManager, messaging: Messaging, extraTools: Record<string, ToolFn> = {}): Router {
+export function internalRouter(db: CrewDb, agents: AgentManager, messaging: Messaging, extraTools: Record<string, ToolFn> = {}, reviews?: ReviewService): Router {
   const r = Router();
 
   r.use((req: Request, res: Response, next: NextFunction) => {
@@ -125,7 +127,25 @@ export function internalRouter(db: CrewDb, agents: AgentManager, messaging: Mess
         }
         break;
       }
+      case 'PreToolUse': {
+        // Claude's own question prompt (AskUserQuestion): mirror each question into Reviews.
+        if (p.tool_name === 'AskUserQuestion' && reviews) {
+          const qs = ((p.tool_input as { questions?: { question?: string; header?: string; options?: { label?: string; description?: string }[] }[] })?.questions ?? []);
+          for (const q of qs) {
+            if (!q.question) continue;
+            reviews.createFromTerminal(a, {
+              title: (q.header ? `${q.header}: ` : '') + q.question.slice(0, 100),
+              question: q.question,
+              options: (q.options ?? []).filter((o) => o.label).map((o) => ({ label: String(o.label), description: o.description })),
+            });
+          }
+          if (qs.length) agents.setStatus(a.id, 'waiting-on-human', 'asking you a question in its terminal');
+        }
+        break;
+      }
       case 'UserPromptSubmit': {
+        // The human typed the answer into the terminal themselves.
+        if (reviews && agents.humanTypedRecently(a.id)) reviews.closeTerminalReviews(a.id);
         agents.markPrompted(a.id);
         agents.setStatus(a.id, 'working');
         const unread = messaging.takeUnread(a);
@@ -135,6 +155,7 @@ export function internalRouter(db: CrewDb, agents: AgentManager, messaging: Mess
         break;
       }
       case 'PostToolUse': {
+        if (p.tool_name === 'AskUserQuestion' && reviews) reviews.closeTerminalReviews(a.id);
         if (agents.status(a.id) !== 'waiting-on-agent') agents.setStatus(a.id, 'working');
         // The agent may have created or switched branches.
         if (p.tool_name === 'Bash') void agents.refreshBranch(a.id);
@@ -147,7 +168,13 @@ export function internalRouter(db: CrewDb, agents: AgentManager, messaging: Mess
       case 'Notification': {
         const msg = String(p.message ?? '');
         if (/permission|approve|allow/i.test(msg)) agents.setStatus(a.id, 'waiting-on-human', msg.slice(0, 140));
-        else agents.setStatus(a.id, 'idle', null);
+        else {
+          agents.setStatus(a.id, 'idle', null);
+          // Idle at its prompt: if its last message asks the human something, put it in Reviews.
+          const path = typeof p.transcript_path === 'string' ? p.transcript_path : null;
+          const q = reviews && path ? questionFromTranscriptFile(path) : null;
+          if (q && reviews?.createFromTerminal(a, q)) agents.setStatus(a.id, 'waiting-on-human', 'asked you a question');
+        }
         break;
       }
       case 'Stop': {

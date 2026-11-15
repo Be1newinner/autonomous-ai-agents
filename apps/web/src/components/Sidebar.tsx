@@ -1,20 +1,37 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AgentView, Project } from '@crew/shared/types';
 import { api } from '@/lib/hub';
 import { bridge } from '@/lib/bridge';
-import { Button, ErrorText, Modal, StatusDot, inputCls } from './ui';
+import { Button, ErrorText, Modal, inputCls } from './ui';
 
 export type ProjectWithAgents = Project & { agents: AgentView[] };
-export type View = 'agents' | 'board' | 'skills' | 'settings';
+export type View = 'agents' | 'comms' | 'reviews' | 'jira' | 'history' | 'board' | 'skills' | 'settings';
+
+export const RAIL_WIDTH = 76;
 
 const VIEWS: { key: View; label: string; icon: string }[] = [
-  { key: 'agents', label: 'Agents', icon: '▦' },
+  { key: 'agents', label: 'Agents', icon: '🤖' },
+  { key: 'comms', label: 'Team comms', icon: '💬' },
+  { key: 'reviews', label: 'Reviews', icon: '✅' },
+  { key: 'jira', label: 'Jira tasks', icon: '🗂' },
+  { key: 'history', label: 'History', icon: '⟲' },
   { key: 'board', label: 'Board', icon: '☰' },
   { key: 'skills', label: 'Skills', icon: '✦' },
   { key: 'settings', label: 'Settings', icon: '⚙' },
 ];
 
+export interface RailBadges {
+  agents?: number;
+  comms?: number;
+  reviews?: number;
+  jira?: number;
+}
+
+/**
+ * The main sidebar, WhatsApp style: a narrow rail of pages (Agents, Team comms,
+ * Reviews, Jira tasks…) with unread badges, and the project switcher on top.
+ */
 export function Sidebar({
   projects,
   selected,
@@ -23,8 +40,7 @@ export function Sidebar({
   connected,
   view,
   onView,
-  taskCount,
-  onHide,
+  badges,
 }: {
   projects: ProjectWithAgents[];
   selected: string | null;
@@ -33,12 +49,21 @@ export function Sidebar({
   connected: boolean;
   view: View;
   onView: (v: View) => void;
-  taskCount: number;
-  onHide?: () => void;
+  badges: RailBadges;
 }) {
   const [adding, setAdding] = useState(false);
+  const [menu, setMenu] = useState(false);
   const [path, setPath] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const current = projects.find((p) => p.id === selected);
+
+  useEffect(() => {
+    if (!menu) return;
+    const close = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setMenu(false);
+    window.addEventListener('mousedown', close);
+    return () => window.removeEventListener('mousedown', close);
+  }, [menu]);
 
   async function add(repoPath: string) {
     setError(null);
@@ -55,6 +80,7 @@ export function Sidebar({
   }
 
   async function pick() {
+    setMenu(false);
     const b = bridge();
     if (!b) return setAdding(true);
     const folder = await b.pickFolder();
@@ -62,68 +88,71 @@ export function Sidebar({
   }
 
   return (
-    <nav className="flex h-full flex-col border-r border-line bg-panel">
-      <div className="drag flex h-11 items-center gap-2 px-3">
-        <span className="text-sm font-bold tracking-tight">Crew</span>
-        <span className={`ml-auto h-2 w-2 rounded-full ${connected ? 'bg-emerald-400' : 'bg-red-500 animate-pulse'}`} title={connected ? 'Connected to Hub' : 'Hub disconnected'} />
-        {onHide && (
-          <button className="no-drag text-xs text-muted hover:text-fg" onClick={onHide} title="Hide the sidebar">
-            «
-          </button>
+    <nav className="flex h-full flex-col items-center border-r border-line bg-panel-2" style={{ width: RAIL_WIDTH }}>
+      <div className="drag h-3 w-full shrink-0" />
+      <div ref={box} className="relative">
+        <button
+          onClick={() => setMenu((v) => !v)}
+          title={current ? `${current.name}: switch or add a project` : 'Add a project'}
+          className="no-drag flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-600 text-lg font-bold text-white hover:rounded-xl"
+        >
+          {current ? current.name[0]!.toUpperCase() : '+'}
+        </button>
+        <span
+          className={`absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full border-2 border-panel-2 ${connected ? 'bg-emerald-400' : 'bg-red-500 animate-pulse'}`}
+          title={connected ? 'Connected to Hub' : 'Hub disconnected'}
+        />
+        {menu && (
+          <div className="no-drag absolute left-full top-0 z-40 ml-2 w-64 rounded-lg border border-line bg-panel p-1 shadow-xl">
+            <div className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wide text-muted">Projects</div>
+            {projects.map((p) => (
+              <button
+                key={p.id}
+                onClick={() => {
+                  onSelect(p.id);
+                  setMenu(false);
+                }}
+                className={`block w-full rounded px-2 py-1.5 text-left ${p.id === selected ? 'bg-white/10' : 'hover:bg-white/5'}`}
+                title={p.repoPath}
+              >
+                <div className="truncate text-sm font-medium">{p.name}</div>
+                <div className="truncate text-[11px] text-muted">{p.repoPath}</div>
+              </button>
+            ))}
+            <button onClick={pick} className="mt-1 block w-full rounded px-2 py-1.5 text-left text-sm text-emerald-300 hover:bg-white/5">
+              + Add a project folder
+            </button>
+          </div>
         )}
       </div>
-      <div className="flex items-center justify-between px-3 pb-1 pt-2">
-        <span className="text-[11px] font-semibold uppercase tracking-wide text-muted">Projects</span>
-        <Button variant="ghost" className="px-1.5 py-0.5" onClick={pick} title="Add a project folder (a git repository)">
-          + Add
-        </Button>
-      </div>
-      <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-3">
-        {projects.length === 0 && <p className="px-1 py-2 text-xs text-muted">Add a git repository to get started.</p>}
-        {projects.map((p) => (
-          <div key={p.id}>
+
+      <div className="mt-3 flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-y-auto px-1.5 pb-3">
+        {VIEWS.map((v) => {
+          const badge = badges[v.key as keyof RailBadges] ?? 0;
+          const active = view === v.key;
+          return (
             <button
-              onClick={() => onSelect(p.id)}
-              className={`w-full rounded-md px-2 py-1.5 text-left text-sm ${p.id === selected ? 'bg-white/10 text-fg' : 'text-fg/80 hover:bg-white/5'}`}
-              title={p.repoPath}
+              key={v.key}
+              onClick={() => onView(v.key)}
+              title={v.label}
+              className={`relative flex w-full flex-col items-center gap-0.5 rounded-xl px-1 py-2 text-[10px] leading-tight ${
+                active ? 'bg-emerald-600/25 text-fg' : 'text-muted hover:bg-white/5 hover:text-fg'
+              }`}
             >
-              <div className="truncate font-medium">{p.name}</div>
-              <div className="truncate text-[11px] text-muted">{p.repoPath}</div>
+              <span className="text-lg leading-none">{v.icon}</span>
+              <span className="w-full truncate text-center">{v.label}</span>
+              {badge > 0 && (
+                <span
+                  className={`absolute right-1 top-0.5 min-w-[1.1rem] rounded-full px-1 text-center text-[10px] font-semibold text-white ${
+                    v.key === 'reviews' ? 'bg-amber-500 text-black' : 'bg-emerald-500'
+                  }`}
+                >
+                  {badge > 99 ? '99+' : badge}
+                </span>
+              )}
             </button>
-            {p.id === selected && (
-              <div className="mb-1 ml-3 mt-0.5 space-y-0.5 border-l border-line pl-2">
-                {VIEWS.map((v) => (
-                  <button
-                    key={v.key}
-                    onClick={() => onView(v.key)}
-                    className={`flex w-full items-center gap-2 rounded px-1.5 py-1 text-left text-xs ${view === v.key ? 'bg-violet-600/25 text-fg' : 'text-fg/70 hover:bg-white/5'}`}
-                  >
-                    <span className="w-3 text-center text-muted">{v.icon}</span>
-                    {v.label}
-                    {v.key === 'agents' && <span className="ml-auto text-[10px] text-muted">{p.agents.length}</span>}
-                    {v.key === 'board' && taskCount > 0 && <span className="ml-auto text-[10px] text-muted">{taskCount}</span>}
-                  </button>
-                ))}
-              </div>
-            )}
-            {p.id === selected && p.agents.length > 0 && (
-              <ul className="mb-1 ml-3 mt-1 space-y-0.5 border-l border-line pl-2">
-                {p.agents.map((a) => (
-                  <li key={a.id} className="flex items-center gap-1.5 text-xs text-fg/80">
-                    <StatusDot status={a.status} />
-                    <span style={{ color: a.color }}>{a.isLead ? 'Project Manager' : `@${a.handle}`}</span>
-                    {a.branch && (
-                      <span className="truncate font-mono text-[10px] text-muted" title={`On branch ${a.branch}`}>
-                        ⎇ {a.branch}
-                      </span>
-                    )}
-                    {a.unread > 0 && <span className="ml-auto text-[10px] text-violet-300">{a.unread}</span>}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        ))}
+          );
+        })}
       </div>
 
       {adding && (

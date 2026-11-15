@@ -9,6 +9,7 @@ export const STATUS: Record<AgentStatus, { label: string; dot: string; text: str
   working: { label: 'Working', dot: 'bg-violet-400 animate-pulse', text: 'text-violet-300' },
   'waiting-on-human': { label: 'Needs you', dot: 'bg-amber-400 animate-pulse', text: 'text-amber-300' },
   'waiting-on-agent': { label: 'Waiting on teammate', dot: 'bg-cyan-400', text: 'text-cyan-300' },
+  'rate-limited': { label: 'Usage limit', dot: 'bg-orange-500 animate-pulse', text: 'text-orange-300' },
   error: { label: 'Error', dot: 'bg-red-500', text: 'text-red-300' },
 };
 

@@ -53,7 +53,7 @@ export function Reviews({
       <p className="mt-1 text-sm">{r.title}</p>
       <div className="mt-1 flex items-center gap-2 text-[10px] text-muted">
         {r.taskKey && <span className="font-mono">{r.taskKey}</span>}
-        <span>{r.options.length} options</span>
+        {r.source === 'terminal' ? <span className="text-sky-300">asked in terminal</span> : <span>{r.options.length} options</span>}
         {r.analysisStatus === 'done' && <span className="text-violet-300">✓ PM checked</span>}
         {r.analysisStatus === 'running' && <span className="animate-pulse text-violet-300">PM checking…</span>}
         <span className="ml-auto">{ago(r.createdAt)}</span>
@@ -175,9 +175,11 @@ function ReviewDetail({
           </div>
         </Section>
 
-        <Section title={`@${r.handle} suggests`}>
-          <p className="whitespace-pre-wrap rounded-md bg-sky-500/10 p-2 text-sky-100">{r.suggestion}</p>
-        </Section>
+        {r.suggestion && (
+          <Section title={`@${r.handle} suggests`}>
+            <p className="whitespace-pre-wrap rounded-md bg-sky-500/10 p-2 text-sky-100">{r.suggestion}</p>
+          </Section>
+        )}
 
         <Section title="Project Manager's check">
           {r.analysisStatus === 'none' && <p className="text-muted">Not checked yet.</p>}

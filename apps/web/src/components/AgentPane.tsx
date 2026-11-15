@@ -1,9 +1,10 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { AgentView } from '@crew/shared/types';
 import { api } from '@/lib/hub';
 import { bridge } from '@/lib/bridge';
 import { Terminal } from './Terminal';
+import { HistoryDialog } from './HistoryDialog';
 import { Button, STATUS, StatusDot, inputCls } from './ui';
 import { modelLabel } from '@/lib/options';
 import { PaneMenu, type PaneLayoutControls } from './PaneMenu';
@@ -32,6 +33,7 @@ export function AgentPane({
   layout?: PaneLayoutControls;
 }) {
   const [busy, setBusy] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
   const [editingTask, setEditingTask] = useState(false);
   const [task, setTask] = useState(agent.taskKey ?? '');
   const running = agent.status !== 'stopped';
@@ -155,6 +157,9 @@ export function AgentPane({
               )}
             </>
           )}
+          <Button variant="ghost" title="Past tasks and their terminal output" onClick={() => setShowHistory(true)}>
+            History
+          </Button>
           <Button variant="ghost" title="Show changes in this agent's worktree" onClick={onShowDiff} disabled={!agent.worktreePath}>
             Diff
           </Button>
@@ -172,6 +177,8 @@ export function AgentPane({
           </Button>
         </div>
       </header>
+
+      {agent.usageLimit && <UsageLimitBar agent={agent} onError={onError} />}
 
       <div className="relative min-h-0 flex-1">
         <Terminal agentId={agent.id} running={running} focused={maximized} />
@@ -192,6 +199,7 @@ export function AgentPane({
           </div>
         )}
       </div>
+      {showHistory && <HistoryDialog agent={agent} onClose={() => setShowHistory(false)} />}
     </section>
   );
 }
@@ -209,5 +217,72 @@ function BranchChip({ branch, from }: { branch: string | null; from: string }) {
     <span className="max-w-[16rem] truncate rounded bg-white/5 px-1.5 font-mono text-[11px] font-normal text-muted" title="Branch this agent will start from">
       ⎇ from {from}
     </span>
+  );
+}
+
+interface ClaudeAccount {
+  key: string;
+  label: string;
+  claudeBin: string | null;
+  claudeConfigDir: string | null;
+  agents: string[];
+  usageLimit: { resetText: string | null } | null;
+}
+
+/** Shown when the agent's Claude account hit its usage limit: pick another account and switch (manual). */
+function UsageLimitBar({ agent, onError }: { agent: AgentView; onError: (msg: string) => void }) {
+  const [accounts, setAccounts] = useState<ClaudeAccount[]>([]);
+  const [pick, setPick] = useState('');
+  const [busy, setBusy] = useState(false);
+  const limit = agent.usageLimit!;
+
+  useEffect(() => {
+    api<ClaudeAccount[]>('GET', `/projects/${agent.projectId}/claude-accounts`)
+      .then(setAccounts)
+      .catch(() => setAccounts([]));
+  }, [agent.projectId]);
+
+  const others = accounts.filter((a) => !(a.claudeBin === agent.claudeBin && a.claudeConfigDir === agent.claudeConfigDir));
+  const chosen = others.find((a) => a.key === pick);
+
+  async function run(fn: () => Promise<unknown>) {
+    setBusy(true);
+    try {
+      await fn();
+    } catch (e) {
+      onError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 border-b border-orange-500/30 bg-orange-500/10 px-2.5 py-1.5 text-[11px] text-orange-200">
+      <span className="font-semibold">Usage limit reached</span>
+      <span className="text-orange-200/80">{limit.resetText ? `resets ${limit.resetText}` : 'reset time unknown'}</span>
+      <div className="ml-auto flex flex-wrap items-center gap-1.5">
+        <select className={`${inputCls} w-52 py-0 text-[11px]`} value={pick} onChange={(e) => setPick(e.target.value)}>
+          <option value="">{others.length ? 'Switch to account…' : 'No other account known (add one in Settings)'}</option>
+          {others.map((a) => (
+            <option key={a.key} value={a.key} disabled={Boolean(a.usageLimit)}>
+              {a.label}
+              {a.agents.length ? ` · ${a.agents.map((h) => '@' + h).join(' ')}` : ''}
+              {a.usageLimit ? ' (also at limit)' : ''}
+            </option>
+          ))}
+        </select>
+        <Button
+          variant="primary"
+          disabled={busy || !chosen}
+          title="Restarts this agent on that account, in the same worktree, as a new conversation"
+          onClick={() => run(() => api('POST', `/agents/${agent.id}/switch-account`, { claudeBin: chosen!.claudeBin, claudeConfigDir: chosen!.claudeConfigDir }))}
+        >
+          Switch &amp; restart
+        </Button>
+        <Button disabled={busy} title="The limit has lifted: clear this warning" onClick={() => run(() => api('POST', `/agents/${agent.id}/clear-limit`, {}))}>
+          Mark available
+        </Button>
+      </div>
+    </div>
   );
 }

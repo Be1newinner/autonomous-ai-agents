@@ -20,6 +20,7 @@ writeFileSync(
   JSON.stringify({ bin: process.argv[1], args: process.argv.slice(2), cwd: process.cwd(), env }),
 );
 process.stdout.write(`fake claude for @${process.env.CREW_AGENT} ready\r\n`);
+if (process.env.FAKE_CLAUDE_LIMIT) setTimeout(() => process.stdout.write(`\x1b[33m${process.env.FAKE_CLAUDE_LIMIT}\x1b[0m\r\n`), 300);
 process.stdin.on('data', (d) => process.stdout.write(`got:${d}`));
 process.on('SIGTERM', () => process.exit(0));
 setInterval(() => {}, 1000);

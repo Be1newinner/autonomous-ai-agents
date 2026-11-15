@@ -8,7 +8,7 @@ import { HttpError, type AgentManager } from '../agents.ts';
 import { HUMAN, type Messaging } from '../messaging.ts';
 import { VERSION } from '../config.ts';
 import { JiraError } from '@crew/jira';
-import type { Project, SkillInfo } from '@crew/shared/types';
+import type { Project, SkillInfo, UsageLimit } from '@crew/shared/types';
 import type { JiraService } from '../jira.ts';
 import type { JiraOps } from '../jiraTools.ts';
 import type { ReviewService } from '../reviews.ts';
@@ -16,7 +16,7 @@ import type { Agent } from '@crew/shared/types';
 import type { ProjectConfigService } from '../projectConfig.ts';
 import { ensureLead } from '../lead.ts';
 import { checkClaudeBinary, detectClaudeInstalls, launcherConfigDir, type ClaudeInstall } from '../claudeInstalls.ts';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 
@@ -190,6 +190,33 @@ export function apiRouter(db: CrewDb, agents: AgentManager, messaging: Messaging
       installCache = { at: Date.now(), list: await detectClaudeInstalls({ defaultBin: process.env.CREW_CLAUDE_BIN }) };
     }
     res.json(installCache.list);
+  });
+
+  /**
+   * Claude accounts this project can use: those its agents already run on, plus
+   * installs that bring their own config folder (e.g. a claude-dev2 launcher).
+   */
+  r.get('/projects/:id/claude-accounts', async (req, res) => {
+    const p = project(req.params.id);
+    if (!installCache || Date.now() - installCache.at > 60_000) {
+      installCache = { at: Date.now(), list: await detectClaudeInstalls({ defaultBin: process.env.CREW_CLAUDE_BIN }) };
+    }
+    type Acct = { key: string; label: string; claudeBin: string | null; claudeConfigDir: string | null; agents: string[]; usageLimit: UsageLimit | null };
+    const out = new Map<string, Acct>();
+    const add = (bin: string | null, dir: string | null, label: string, handle?: string) => {
+      const probe = { ...db.listAgents(p.id)[0]!, claudeBin: bin, claudeConfigDir: dir };
+      const key = agents.accountKeyOf(probe);
+      const cur = out.get(key) ?? { key, label, claudeBin: bin, claudeConfigDir: dir, agents: [], usageLimit: agents.usageLimitFor(probe) };
+      if (handle) cur.agents.push(handle);
+      out.set(key, cur);
+    };
+    if (db.listAgents(p.id).length) {
+      for (const a of db.listAgents(p.id)) {
+        add(a.claudeBin, a.claudeConfigDir, a.claudeConfigDir ? `Config ${a.claudeConfigDir}` : (a.claudeBin ?? 'Default Claude account'), a.handle);
+      }
+      for (const i of installCache.list) if (i.configDir) add(i.path, i.configDir, `${basename(i.path)} (${i.configDir})`);
+    }
+    res.json([...out.values()]);
   });
 
   /** Checks a Claude Code path or config folder the human typed in. */
@@ -435,6 +462,90 @@ export function apiRouter(db: CrewDb, agents: AgentManager, messaging: Messaging
       .object({ fresh: z.boolean().optional(), cols: z.number().int().optional(), rows: z.number().int().optional() })
       .parse(req.body ?? {});
     res.json(await startAgent(agent(req.params.id), b));
+  });
+
+  /**
+   * Manual account switch, e.g. after a usage limit: points the agent at another
+   * Claude account and restarts it there. A conversation can't follow it across
+   * accounts, so it starts fresh in the same worktree with a hand-over note.
+   */
+  r.post('/agents/:id/switch-account', async (req, res) => {
+    const a = agent(req.params.id);
+    const b = z
+      .object({ claudeBin: z.string().max(1000).nullish(), claudeConfigDir: z.string().max(1000).nullish(), allowLimited: z.boolean().optional() })
+      .parse(req.body ?? {});
+    const patch = { claudeBin: b.claudeBin ?? null, claudeConfigDir: b.claudeConfigDir ?? null };
+    await normalizeClaude(patch);
+    const target = { ...a, ...patch };
+    if (agents.accountKeyOf(target) === agents.accountKeyOf(a)) throw new HttpError(400, `@${a.handle} already uses that account.`);
+    const lim = agents.usageLimitFor(target);
+    if (lim && !b.allowLimited) throw new HttpError(409, `That account is at its usage limit too${lim.resetText ? ` (resets ${lim.resetText})` : ''}.`);
+    requireJiraAccount(a);
+    await agents.stop(a.id);
+    const updated = db.updateAgent(a.id, patch)!;
+    db.audit(HUMAN, 'agent.switch-account', a.id, patch);
+    config.scheduleWrite(a.projectId);
+    const task = updated.taskKey && !updated.taskKey.startsWith('local-') ? ` Your current task is ${updated.taskKey}.` : '';
+    const view = await agents.start(a.id, {
+      fresh: true,
+      initialPrompt:
+        'Crew moved you to a different Claude account because the previous one hit its usage limit. ' +
+        `Your earlier conversation could not be carried over.${task} Run git status and git log in this worktree to see what you already did, then continue from there.`,
+    });
+    agents.publish(a.id);
+    res.json(view);
+  });
+
+  /** The human says a limited account works again. */
+  r.post('/agents/:id/clear-limit', (req, res) => {
+    const a = agent(req.params.id);
+    agents.clearLimit(a);
+    res.json(agents.view(a));
+  });
+
+  /** Session records as the History views show them: with the task's Jira summary/status and whether output was saved. */
+  const historyItems = (projectId: string, sessions: ReturnType<typeof db.listSessions>) => {
+    const tasks = new Map(db.listTasks(projectId).map((t) => [t.key, t]));
+    return sessions.map((s) => {
+      const t = s.taskKey ? tasks.get(s.taskKey) : undefined;
+      const ag = db.getAgent(s.agentId);
+      return {
+        id: s.id,
+        agentId: s.agentId,
+        handle: ag?.handle ?? '?',
+        color: ag?.color ?? '#8b93a7',
+        isLead: ag?.isLead ?? false,
+        taskKey: s.taskKey,
+        taskSummary: t?.summary ?? null,
+        taskStatus: t?.status ?? null,
+        branch: s.branch,
+        startedAt: s.startedAt,
+        endedAt: s.endedAt,
+        live: !s.endedAt && agents.isRunning(s.agentId),
+        hasLog: Boolean(s.logPath && existsSync(s.logPath)),
+      };
+    });
+  };
+
+  /** An agent's work history: every session, with the task it was on, newest first. */
+  r.get('/agents/:id/history', (req, res) => {
+    const a = agent(req.params.id);
+    res.json(historyItems(a.projectId, db.listSessions(a.id)));
+  });
+
+  /** The whole team's work history, for the History page. */
+  r.get('/projects/:id/history', (req, res) => {
+    const p = project(req.params.id);
+    res.json(historyItems(p.id, db.listProjectSessions(p.id)));
+  });
+
+  /** The saved terminal output of one past session (raw, for a terminal to replay). */
+  r.get('/sessions/:id/log', (req, res) => {
+    const s = db.getSession(String(req.params.id));
+    if (!s) throw new HttpError(404, 'Session not found');
+    if (!s.endedAt && agents.isRunning(s.agentId)) return res.json({ data: agents.scrollback(s.agentId) });
+    if (!s.logPath || !existsSync(s.logPath)) throw new HttpError(404, 'No saved output for this session');
+    res.json({ data: readFileSync(s.logPath, 'utf8') });
   });
 
   r.post('/agents/:id/stop', async (req, res) => {

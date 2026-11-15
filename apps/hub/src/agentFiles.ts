@@ -48,6 +48,8 @@ export function writeAgentFiles(
     const h = { type: 'command', command: `${quote(node)} ${quote(HOOK_SCRIPT)} ${ev}`, timeout: 10 };
     hooks[ev] = [ev === 'PostToolUse' ? { matcher: '*', hooks: [h] } : { hooks: [h] }];
   }
+  // Claude's built-in question prompt: Crew mirrors it into Reviews so the human sees it.
+  hooks.PreToolUse = [{ matcher: 'AskUserQuestion', hooks: [{ type: 'command', command: `${quote(node)} ${quote(HOOK_SCRIPT)} PreToolUse`, timeout: 10 }] }];
   const home = crewHome();
   // Advisory only: Bash can still read these. Real isolation needs a sandbox (see README §9).
   const deny = [

@@ -4,7 +4,7 @@ import { CrewDb } from '@crew/db';
 import { AgentManager } from './agents.ts';
 import { Bus } from './bus.ts';
 import type { HubConfig } from './config.ts';
-import { Messaging } from './messaging.ts';
+import { Messaging, SYSTEM } from './messaging.ts';
 import { apiRouter } from './routes/api.ts';
 import { internalRouter } from './routes/internal.ts';
 import { cors, hostGuard, rejectBrowsers, requireUserToken } from './security.ts';
@@ -17,6 +17,7 @@ import { jiraOps } from './jiraTools.ts';
 import { ProjectConfigService } from './projectConfig.ts';
 import { openSecretStore, type SecretStore } from './secrets.ts';
 import { ReviewService } from './reviews.ts';
+import { mergeTools } from './merge.ts';
 import { z } from 'zod';
 
 export interface Hub {
@@ -58,6 +59,16 @@ export function createHub(cfg: HubConfig, dbFile: string, opts: HubOptions = {})
 
   const agents = new AgentManager(db, bus, cfg, (p, claudeConfigDir) => skillsFor(p, { claudeDir: claudeConfigDir }));
   const messaging = new Messaging(db, bus, agents);
+  // A Claude account hit its usage limit: tell the human and the Project Manager, who can switch the agent to another account.
+  agents.onUsageLimit = (a, limit) => {
+    const when = limit.resetText ? ` It resets ${limit.resetText}.` : '';
+    const body = `@${a.handle}'s Claude account hit its usage limit.${when} Switch @${a.handle} to another Claude account in the Crew app, or wait for the reset.`;
+    messaging.notifyHuman(a.projectId, body);
+    const lead = db.listAgents(a.projectId).find((x) => x.isLead);
+    if (lead && lead.id !== a.id && agents.usageLimitFor(lead) === null) {
+      messaging.send({ projectId: a.projectId, from: SYSTEM, to: lead.handle, kind: 'system', body });
+    }
+  };
   const secrets = opts.secrets ?? openSecretStore();
   const jira = new JiraService(db, bus, secrets, agents, messaging);
   const config = new ProjectConfigService(db, (projectId) => {
@@ -106,13 +117,34 @@ export function createHub(cfg: HubConfig, dbFile: string, opts: HubOptions = {})
         .parse(body);
       const r = reviews.create(a, b);
       agents.setStatus(a.id, 'waiting-on-human', `review #${r.seq}: ${r.title}`.slice(0, 140));
+      // Don't let a blocked developer sit idle: the PM is told, and the developer is told to ask for other work.
+      const lead = db.listAgents(a.projectId).find((x) => x.isLead);
+      const jiraOn = Boolean(db.getProject(a.projectId)?.jira);
+      if (lead && lead.id !== a.id) {
+        messaging.send({
+          projectId: a.projectId,
+          from: SYSTEM,
+          to: lead.handle,
+          kind: 'system',
+          body:
+            `@${a.handle} raised review #${r.seq} "${r.title}"${r.taskKey ? ` on ${r.taskKey}` : ''} and is waiting for the human's decision. ` +
+            `They will ask you whether there is other work. If there is a task that doesn't depend on that decision, ${jiraOn ? 'assign it with jira_assign and ' : ''}answer with its key; if not, say so.`,
+        });
+      }
       return (
         `Review #${r.seq} ("${r.title}") is with the human, together with your branch${r.taskKey ? ` and task ${r.taskKey}` : ''}. ` +
-        'Their decision will arrive as a message from the human. Meanwhile, continue with work that does not depend on it, or end your turn.'
+        'Their decision will arrive as a message from the human. ' +
+        (lead && lead.id !== a.id
+          ? `Don't sit idle: use \`ask\` to ask @${lead.handle} whether there is another task you can do without that decision. ` +
+            (jiraOn
+              ? `If they name one, start it with jira_start; when the decision arrives, finish or return to ${r.taskKey ?? 'the blocked task'} with jira_start. `
+              : 'If they name one, work on it; when the decision arrives, return to the blocked task. ') +
+            'If there is nothing, end your turn.'
+          : 'Meanwhile, continue with work that does not depend on it, or end your turn.')
       );
     },
   };
-  app.use('/internal', rejectBrowsers, internalRouter(db, agents, messaging, { ...ops.tools, ...reviewTool }));
+  app.use('/internal', rejectBrowsers, internalRouter(db, agents, messaging, { ...ops.tools, ...reviewTool, ...mergeTools(db, agents, messaging) }, reviews));
   app.use('/api', cors(cfg), requireUserToken(cfg), apiRouter(db, agents, messaging, { jira, jiraOps: ops, config, skillsFor, reviews }));
   app.use((_req, res) => res.status(404).json({ error: 'Not found' }));
 

@@ -6,12 +6,14 @@ import * as pty from '@lydell/node-pty';
 import type { CrewDb } from '@crew/db';
 import { branchExists, currentBranch, defaultBaseBranch, ensureWorktree } from '@crew/git-worktrees';
 import { channels, paths } from '@crew/shared';
-import type { Agent, AgentStatus, AgentView, Project, SkillInfo } from '@crew/shared/types';
+import type { Agent, AgentStatus, AgentView, Project, SkillInfo, UsageLimit } from '@crew/shared/types';
 import type { Bus } from './bus.ts';
 import type { HubConfig } from './config.ts';
 import { writeAgentFiles } from './agentFiles.ts';
 import { launcherConfigDir } from './claudeInstalls.ts';
+import { accountKey, detectUsageLimit, limitActive, stripAnsi } from './usageLimit.ts';
 
+const HUMAN_ACTOR = 'human';
 const SCROLLBACK_BYTES = 1024 * 1024;
 const HUMAN_TYPING_GRACE_MS = 4000;
 /** Claude Code fires SessionStart slightly before its input box accepts keystrokes. */
@@ -40,6 +42,8 @@ interface Live {
   /** Initial prompt for a restart into another task's worktree, applied when the agent goes idle. */
   pendingSwitch: string | null;
   stopping: boolean;
+  /** Recent terminal text (ANSI stripped), for spotting messages split across chunks. */
+  limitTail: string;
 }
 
 /** An agent whose worktree setup commands are still running. */
@@ -64,6 +68,10 @@ export class AgentManager {
   private closing = false;
   private preparing = new Map<string, Preparing>();
   private byToken = new Map<string, string>();
+  /** Usage limits hit, per Claude account (an account is shared by every agent that runs on it). */
+  private limits = new Map<string, UsageLimit>();
+  /** Called once when an account first hits its limit. */
+  onUsageLimit: ((agent: Agent, limit: UsageLimit) => void) | null = null;
 
   private db: CrewDb;
   private bus: Bus;
@@ -140,14 +148,70 @@ export class AgentManager {
 
   // ---- views ---------------------------------------------------------------
 
+  /** Keeps the session's terminal output on disk, so it can be read later from the agent's History. */
+  private saveHistory(agentId: string, sessionRowId: string, scrollback: string[]) {
+    if (!scrollback.length) return;
+    try {
+      const dir = join(paths.agentDir(agentId), 'history');
+      mkdirSync(dir, { recursive: true });
+      const file = join(dir, `${sessionRowId}.log`);
+      writeFileSync(file, scrollback.join(''));
+      this.db.setSessionLog(sessionRowId, file);
+    } catch (err) {
+      console.warn('[agents] could not save session history', (err as Error).message);
+    }
+  }
+
+  /** The Claude account (config folder / launcher) an agent runs on. */
+  accountKeyOf(agent: Agent): string {
+    const bin = agent.claudeBin ?? this.cfg.claudeBin;
+    const configDir = (bin.startsWith('/') ? launcherConfigDir(bin) : null) ?? agent.claudeConfigDir;
+    return accountKey(bin, configDir);
+  }
+
+  /** The usage limit this agent's account is currently at, or null (expired limits are dropped). */
+  usageLimitFor(agent: Agent): UsageLimit | null {
+    const key = this.accountKeyOf(agent);
+    const lim = this.limits.get(key);
+    if (lim && !limitActive(lim)) {
+      this.limits.delete(key);
+      return null;
+    }
+    return lim ?? null;
+  }
+
+  /** Remembers that the agent's account hit its limit; marks every agent on that account. */
+  private recordLimit(agent: Agent, limit: UsageLimit) {
+    this.limits.set(this.accountKeyOf(agent), limit);
+    this.db.audit(agent.handle, 'agent.usage-limit', agent.id, { message: limit.message, resetAt: limit.resetAt });
+    this.publishAccount(agent);
+    this.onUsageLimit?.(agent, limit);
+  }
+
+  /** The human says the account can be used again. */
+  clearLimit(agent: Agent) {
+    this.limits.delete(this.accountKeyOf(agent));
+    this.db.audit(HUMAN_ACTOR, 'agent.usage-limit-clear', agent.id, {});
+    this.publishAccount(agent);
+  }
+
+  private publishAccount(agent: Agent) {
+    const key = this.accountKeyOf(agent);
+    for (const a of this.db.listAgents(agent.projectId)) if (this.accountKeyOf(a) === key) this.publish(a.id);
+  }
+
   view(agent: Agent): AgentView {
     const l = this.live.get(agent.id);
     const prep = this.preparing.get(agent.id);
     const last = l ? null : this.db.lastSession(agent.id);
+    const usageLimit = this.usageLimitFor(agent);
+    // A running agent on a limited account can't do anything useful: show that instead of idle/working.
+    const limited = usageLimit && l && (l.status === 'idle' || l.status === 'working' || l.status === 'starting');
     return {
       ...agent,
-      status: l?.status ?? (prep ? 'starting' : 'stopped'),
-      statusDetail: l?.statusDetail ?? prep?.detail ?? null,
+      usageLimit,
+      status: limited ? 'rate-limited' : (l?.status ?? (prep ? 'starting' : 'stopped')),
+      statusDetail: limited ? `usage limit${usageLimit.resetText ? `, resets ${usageLimit.resetText}` : ''}` : (l?.statusDetail ?? prep?.detail ?? null),
       branch: l?.branch ?? last?.branch ?? null,
       worktreePath: l?.worktreePath ?? last?.worktreePath ?? null,
       claudeSessionId: l?.claudeSessionId ?? last?.claudeSessionId ?? null,
@@ -345,7 +409,7 @@ export class AgentManager {
       throw new HttpError(500, `Could not start Claude Code at "${claudeBin}": ${(err as Error).message}`);
     }
 
-    const sessionRowId = this.db.startSession({ agentId, claudeSessionId, worktreePath: wt.path, branch: wt.branch });
+    const sessionRowId = this.db.startSession({ agentId, claudeSessionId, worktreePath: wt.path, branch: wt.branch, taskKey });
     const l: Live = {
       agentId,
       proc,
@@ -365,6 +429,7 @@ export class AgentManager {
       pendingNudge: false,
       pendingSwitch: null,
       stopping: false,
+      limitTail: '',
     };
     this.live.set(agentId, l);
     this.byToken.set(token, agentId);
@@ -373,6 +438,14 @@ export class AgentManager {
       // Claude Code asks once per repository whether to trust the folder. Make that visible.
       if (l.status === 'starting' && /trust\s*this\s*folder/i.test(data.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, ''))) {
         this.setStatus(agentId, 'waiting-on-human', 'Claude asks to trust this folder: choose "Yes, I trust this folder" in the terminal');
+      }
+      l.limitTail = (l.limitTail + stripAnsi(data)).slice(-1500);
+      if (!this.usageLimitFor(agent)) {
+        const limit = detectUsageLimit(l.limitTail);
+        if (limit) {
+          l.limitTail = '';
+          this.recordLimit(agent, limit);
+        }
       }
       l.scrollback.push(data);
       l.scrollbackBytes += data.length;
@@ -385,6 +458,7 @@ export class AgentManager {
     proc.onExit(({ exitCode }) => {
       if (l.nudgeTimer) clearTimeout(l.nudgeTimer);
       this.db.endSession(sessionRowId, exitCode);
+      this.saveHistory(agentId, sessionRowId, l.scrollback);
       this.byToken.delete(token);
       this.live.delete(agentId);
       this.db.audit(agent.handle, 'agent.exit', agentId, { exitCode });
@@ -511,6 +585,12 @@ export class AgentManager {
         this.publish(agentId);
       }
     }, 800);
+  }
+
+  /** True if the human typed into this agent's terminal in the last couple of minutes. */
+  humanTypedRecently(agentId: string, ms = 120_000) {
+    const l = this.live.get(agentId);
+    return Boolean(l && Date.now() - l.lastHumanInputAt < ms);
   }
 
   /** SessionStart: the TUI will accept input shortly. */

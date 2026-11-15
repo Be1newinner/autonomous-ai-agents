@@ -8,6 +8,7 @@ export type AgentStatus =
   | 'working'
   | 'waiting-on-human'
   | 'waiting-on-agent'
+  | 'rate-limited'
   | 'error';
 
 export type AgentRole = 'lead' | 'frontend' | 'backend' | 'fullstack' | 'qa' | 'reviewer' | 'docs' | string;
@@ -113,6 +114,17 @@ export interface Agent {
   createdAt: string;
 }
 
+/** A Claude usage limit hit by the account an agent runs on. */
+export interface UsageLimit {
+  hitAt: string;
+  /** The line Claude printed. */
+  message: string;
+  /** e.g. "3pm" or "Oct 9 at 3pm", as Claude wrote it. */
+  resetText: string | null;
+  /** Parsed reset time (ISO), when it could be read. */
+  resetAt: string | null;
+}
+
 /** Runtime view of an agent: the stored agent plus live session state. */
 export interface AgentView extends Agent {
   status: AgentStatus;
@@ -121,6 +133,8 @@ export interface AgentView extends Agent {
   worktreePath: string | null;
   claudeSessionId: string | null;
   unread: number;
+  /** Set while this agent's Claude account is at its usage limit. */
+  usageLimit: UsageLimit | null;
 }
 
 export type MessageKind = 'dm' | 'ask' | 'reply' | 'broadcast' | 'system';
@@ -173,6 +187,8 @@ export interface Review {
   details: string;
   options: ReviewOption[];
   suggestion: string;
+  /** `tool`: sent with request_review. `terminal`: Crew picked up a question the agent asked in its terminal. */
+  source: 'tool' | 'terminal';
   status: ReviewStatus;
   answer: string | null;
   /** Detailed check by the Project Manager's AI. */

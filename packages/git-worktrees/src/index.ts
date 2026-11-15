@@ -223,3 +223,31 @@ export async function changedPaths(worktreePath: string, baseBranch: string): Pr
   const untracked = await git(worktreePath, ['ls-files', '--others', '--exclude-standard']);
   return [...new Set([...tracked.split('\n'), ...untracked.split('\n')].filter(Boolean))];
 }
+
+export type MergeResult =
+  | { status: 'already-merged' }
+  | { status: 'merged'; commits: string[]; head: string }
+  | { status: 'conflict'; files: string[] };
+
+/**
+ * Merges `branch` into whatever is checked out in `worktreePath` (a --no-ff merge commit).
+ * Never leaves a half-done merge behind: on conflicts it aborts and lists the files.
+ * The caller makes sure the worktree is clean and on the right branch first.
+ */
+export async function mergeBranchInto(worktreePath: string, branch: string, message: string): Promise<MergeResult> {
+  const merged = await git(worktreePath, ['merge-base', '--is-ancestor', branch, 'HEAD']).then(
+    () => true,
+    () => false,
+  );
+  if (merged) return { status: 'already-merged' };
+  const commits = (await git(worktreePath, ['log', '--format=%h %s', `HEAD..${branch}`])).split('\n').filter(Boolean);
+  try {
+    await git(worktreePath, ['merge', '--no-ff', '-m', message, branch]);
+  } catch (err) {
+    const files = (await git(worktreePath, ['diff', '--name-only', '--diff-filter=U']).catch(() => '')).split('\n').filter(Boolean);
+    await git(worktreePath, ['merge', '--abort']).catch(() => undefined);
+    if (files.length) return { status: 'conflict', files };
+    throw err;
+  }
+  return { status: 'merged', commits, head: await git(worktreePath, ['rev-parse', '--short', 'HEAD']) };
+}

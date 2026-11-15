@@ -4,20 +4,33 @@ import type { AgentView } from '@crew/shared/types';
 import { api, initHub, socket } from '@/lib/hub';
 import { useProject } from '@/lib/useProject';
 import { AgentPane } from '@/components/AgentPane';
-import { SidePanel } from '@/components/SidePanel';
+import { HistoryView } from '@/components/HistoryView';
+import { AgentList } from '@/components/AgentList';
+import { Comms } from '@/components/Comms';
+import { Reviews } from '@/components/Reviews';
+import { JiraTasks } from '@/components/JiraTasks';
 import { DiffDialog } from '@/components/DiffDialog';
 import { AgentDialog } from '@/components/AgentDialog';
 import { BoardView } from '@/components/BoardView';
 import { SettingsView } from '@/components/SettingsView';
 import { SkillsView } from '@/components/SkillsView';
-import { Sidebar, type ProjectWithAgents, type View } from '@/components/Sidebar';
+import { Sidebar, RAIL_WIDTH, type ProjectWithAgents, type View } from '@/components/Sidebar';
 import { Button } from '@/components/ui';
 import { TeamLayout } from '@/components/TeamLayout';
 import { useHorizontalDrag, useLayout } from '@/lib/layout';
 import type { PaneLayoutControls } from '@/components/PaneMenu';
 
 const LAST_PROJECT = 'crew.lastProject';
-const VIEW_TITLE: Record<View, string> = { agents: 'Agents', board: 'Jira board', skills: 'Claude skills', settings: 'Project settings' };
+const VIEW_TITLE: Record<View, string> = {
+  agents: 'Agents',
+  comms: 'Team comms',
+  reviews: 'Reviews',
+  jira: 'Jira tasks',
+  board: 'Jira board',
+  history: 'History',
+  skills: 'Claude skills',
+  settings: 'Project settings',
+};
 
 
 export default function Home() {
@@ -27,9 +40,9 @@ export default function Home() {
   const [selected, setSelected] = useState<string | null>(null);
   const [maximized, setMaximized] = useState<string | null>(null);
   const lay = useLayout(selected);
-  const showComms = !lay.layout.commsHidden;
-  const sidebarDrag = useHorizontalDrag(useCallback((x: number) => lay.setSidebarWidth(x), [lay.setSidebarWidth]));
-  const commsDrag = useHorizontalDrag(useCallback((x: number) => lay.setCommsWidth(window.innerWidth - x), [lay.setCommsWidth]));
+  // The agent list sits right of the rail; dragging its edge resizes it.
+  const listDrag = useHorizontalDrag(useCallback((x: number) => lay.setSidebarWidth(x - RAIL_WIDTH), [lay.setSidebarWidth]));
+  const [selectedAgents, setSelectedAgents] = useState<string[] | null>(null);
   const [newAgent, setNewAgent] = useState(false);
   const [editAgent, setEditAgent] = useState<AgentView | null>(null);
   const [view, setView] = useState<View>('agents');
@@ -38,6 +51,23 @@ export default function Home() {
   const [conflicts, setConflicts] = useState<{ file: string; handles: string[] }[]>([]);
 
   const { project, agents, messages, tasks, reviews, error, reload } = useProject(selected);
+  // Which agents are on screen: remembered per project; first time, the Project Manager.
+  useEffect(() => {
+    if (!selected) return;
+    try {
+      const raw = JSON.parse(safeGet(`crew.sel.${selected}`) ?? 'null');
+      setSelectedAgents(Array.isArray(raw) ? raw : null);
+    } catch {
+      setSelectedAgents(null);
+    }
+  }, [selected]);
+  const pickAgents = useCallback(
+    (ids: string[]) => {
+      setSelectedAgents(ids);
+      if (selected) safeSet(`crew.sel.${selected}`, JSON.stringify(ids));
+    },
+    [selected],
+  );
   const refreshAll = () => {
     reload();
     loadProjects().catch(() => undefined);
@@ -106,6 +136,14 @@ export default function Home() {
     };
   }, [selected]);
 
+  const onScreen = useMemo(() => {
+    const valid = (selectedAgents ?? []).filter((id) => agents.some((a) => a.id === id));
+    if (selectedAgents === null) {
+      const lead = agents.find((a) => a.isLead) ?? agents[0];
+      return lead ? [lead.id] : [];
+    }
+    return valid;
+  }, [selectedAgents, agents]);
   const sidebarProjects = useMemo(
     () => projects.map((p) => (p.id === selected ? { ...p, agents } : p)),
     [projects, selected, agents],
@@ -142,21 +180,17 @@ export default function Home() {
     jiraRequired: Boolean(project?.jira) && !a.isLead && !a.jira,
   });
 
+  const openReviews = reviews.filter((r) => r.status === 'open').length;
+  const unreadForYou = messages.filter((m) => m.to === 'human' && !m.readAt).length;
+  const openTasks = tasks.tasks.filter((t) => t.statusCategory !== 'done').length;
+  const showList = view === 'agents' && Boolean(project);
+  const screenAgents = onScreen.map((id) => agents.find((a) => a.id === id)!).filter(Boolean);
+
   return (
     <div
       className="grid h-screen"
-      style={{
-        gridTemplateColumns: [
-          lay.layout.sidebarHidden ? '' : `${lay.layout.sidebarWidth}px 4px`,
-          'minmax(0, 1fr)',
-          showComms && project ? `4px ${lay.layout.commsWidth}px` : '',
-        ]
-          .filter(Boolean)
-          .join(' '),
-      }}
+      style={{ gridTemplateColumns: [`${RAIL_WIDTH}px`, showList ? `${lay.layout.sidebarWidth}px 4px` : '', 'minmax(0, 1fr)'].filter(Boolean).join(' ') }}
     >
-      {!lay.layout.sidebarHidden && (
-        <>
       <Sidebar
         projects={sidebarProjects}
         selected={selected}
@@ -165,20 +199,18 @@ export default function Home() {
         connected={connected}
         view={view}
         onView={setView}
-        taskCount={tasks.tasks.filter((t) => t.statusCategory !== 'done').length}
-        onHide={lay.toggleSidebar}
+        badges={{ comms: unreadForYou, reviews: openReviews, jira: openTasks }}
       />
-          <ResizeHandle onMouseDown={sidebarDrag.start} active={sidebarDrag.dragging} title="Drag to resize the sidebar" />
+
+      {showList && (
+        <>
+          <AgentList agents={agents} selectedIds={onScreen} onSelect={pickAgents} onAdd={() => setNewAgent(true)} />
+          <ResizeHandle onMouseDown={listDrag.start} active={listDrag.dragging} title="Drag to resize the agent list" />
         </>
       )}
 
       <main className="flex min-h-0 min-w-0 flex-col">
         <div className="drag flex h-11 shrink-0 items-center gap-3 border-b border-line px-3">
-          {lay.layout.sidebarHidden && (
-            <Button variant="ghost" onClick={lay.toggleSidebar} title="Show the sidebar">
-              »
-            </Button>
-          )}
           {project ? (
             <>
               <div className="min-w-0">
@@ -193,9 +225,6 @@ export default function Home() {
                 <span className="text-[11px] text-muted">
                   {running}/{agents.length} running
                 </span>
-                <Button variant="primary" onClick={() => setNewAgent(true)}>
-                  + Agent
-                </Button>
                 <Button
                   variant="danger"
                   disabled={running === 0}
@@ -203,9 +232,6 @@ export default function Home() {
                   onClick={() => api('POST', `/projects/${project.id}/stop-all`).catch((e: Error) => setToast(e.message))}
                 >
                   Stop all
-                </Button>
-                <Button variant="ghost" onClick={lay.toggleComms}>
-                  {showComms ? 'Hide panel' : 'Comms & reviews'}
                 </Button>
               </div>
             </>
@@ -243,7 +269,13 @@ export default function Home() {
 
         {error && <div className="p-3 text-sm text-red-300">{error}</div>}
 
+        {project && view === 'comms' && <Comms projectId={project.id} agents={agents} messages={messages} />}
+        {project && view === 'reviews' && (
+          <Reviews reviews={reviews} agents={agents} pmModel={lead?.model ?? project.settings.defaultModel} onOpenComms={() => setView('comms')} />
+        )}
+        {project && view === 'jira' && <JiraTasks agents={agents} tasks={tasks} jiraConnected={Boolean(project.jira)} />}
         {project && view === 'board' && <BoardView project={project} agents={agents} tasks={tasks} onOpenSettings={() => setView('settings')} />}
+        {project && view === 'history' && <HistoryView key={project.id} projectId={project.id} agents={agents} />}
         {project && view === 'skills' && <SkillsView projectId={project.id} agents={agents} />}
         {project && view === 'settings' && <SettingsView key={project.id} project={project} agents={agents} onChanged={refreshAll} />}
 
@@ -259,35 +291,30 @@ export default function Home() {
           </Centered>
         )}
 
-        {project && view === 'agents' && agents.length > 0 && maximized && agents.some((a) => a.id === maximized) && (
+        {project && view === 'agents' && agents.length > 0 && screenAgents.length === 0 && (
+          <Centered>
+            <p className="mb-1 font-semibold">Pick an agent</p>
+            <p className="max-w-sm text-sm text-muted">Choose an agent in the list to open its terminal. Use "Select multiple" to see several side by side.</p>
+          </Centered>
+        )}
+
+        {project && view === 'agents' && maximized && screenAgents.some((a) => a.id === maximized) && (
           <div className="grid min-h-0 flex-1 p-2">
             <AgentPane key={maximized} {...paneProps(agents.find((a) => a.id === maximized)!)} />
           </div>
         )}
 
-        {project && view === 'agents' && agents.length > 0 && !(maximized && agents.some((a) => a.id === maximized)) && (
+        {project && view === 'agents' && screenAgents.length > 0 && !(maximized && screenAgents.some((a) => a.id === maximized)) && (
           <TeamLayout
-            lead={lead}
-            workers={workers}
+            lead={null}
+            workers={screenAgents}
             lay={lay}
             renderPane={(a, controls) => <AgentPane key={a.id} {...paneProps(a, controls)} />}
             onAddWorker={() => setNewAgent(true)}
+            onDeselect={(id) => pickAgents(onScreen.filter((x) => x !== id))}
           />
         )}
       </main>
-
-      {showComms && project && (
-        <>
-          <ResizeHandle onMouseDown={commsDrag.start} active={commsDrag.dragging} title="Drag to resize Team comms" />
-          <SidePanel
-            projectId={project.id}
-            agents={agents}
-            messages={messages}
-            reviews={reviews}
-            pmModel={agents.find((a) => a.isLead)?.model ?? project.settings.defaultModel}
-          />
-        </>
-      )}
 
       {newAgent && project && <AgentDialog project={project} agents={agents} onClose={() => setNewAgent(false)} />}
       {editAgent && project && <AgentDialog project={project} agents={agents} agent={agents.find((a) => a.id === editAgent.id) ?? editAgent} onClose={() => setEditAgent(null)} />}

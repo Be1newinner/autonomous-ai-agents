@@ -265,5 +265,21 @@ if (manifest?.jira) {
   }
 }
 
+if (manifest?.isLead) {
+  server.registerTool(
+    'merge_task',
+    {
+      description:
+        "Merge a developer's finished task branch into YOUR OWN branch (a merge commit), after you've reviewed it. " +
+        'Needs your worktree clean. On conflicts nothing changes and the files are listed, so ask the developer to resolve them and retry.',
+      inputSchema: {
+        agent: z.string().describe('Developer handle without @'),
+        task_key: z.string().describe('The task that was finished, e.g. SHOP-12'),
+      },
+    },
+    async (args) => run('merge_task', args, 60_000),
+  );
+}
+
 await server.connect(new StdioServerTransport());
 console.error(`[crew-mcp] ready for @${handle}`);

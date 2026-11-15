@@ -1,0 +1,84 @@
+diff -ruN a/apps/hub/src/agentFiles.ts b/apps/hub/src/agentFiles.ts
+--- a/apps/hub/src/agentFiles.ts	2026-11-15 18:20:28.529518723 +0530
++++ b/apps/hub/src/agentFiles.ts	2026-11-15 18:20:28.609442182 +0530
+@@ -1,4 +1,4 @@
+-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
++import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+ import { join } from 'node:path';
+ import type { Agent, Project, SkillInfo } from '@crew/shared/types';
+ import { crewHome, paths } from '@crew/shared';
+@@ -23,7 +23,9 @@
+ 
+ /**
+  * Writes the files a `claude` process needs to join the crew:
+- *  - mcp.json: the crew MCP server (identity comes from env, not from this file)
++ *  - mcp.json: the crew MCP server. Its identity (CREW_* incl. the session token) is written into
++ *    the server's `env` block so sessions that do not inherit the launcher's environment (daemon
++ *    forks, /mcp reconnects) still connect. Rewritten on every launch; the file is 0600.
+  *  - settings.json: hooks that report status and deliver messages, plus deny rules
+  *  - system-prompt.md: persona appended to Claude Code's default system prompt
+  */
+@@ -32,6 +34,7 @@
+   agent: Agent,
+   wt: { path: string; branch: string; taskKey: string; startedFrom: string },
+   allSkills: SkillInfo[],
++  mcpEnv: Record<string, string> = {},
+ ): AgentFiles {
+   const dir = paths.agentDir(agent.id);
+   mkdirSync(dir, { recursive: true, mode: 0o700 });
+@@ -40,8 +43,10 @@
+   const mcpConfig = join(dir, 'mcp.json');
+   writeFileSync(
+     mcpConfig,
+-    JSON.stringify({ mcpServers: { crew: { type: 'stdio', command: node, args: [MCP_SCRIPT] } } }, null, 2),
++    JSON.stringify({ mcpServers: { crew: { type: 'stdio', command: node, args: [MCP_SCRIPT], env: mcpEnv } } }, null, 2),
++    { mode: 0o600 },
+   );
++  chmodSync(mcpConfig, 0o600); // writeFileSync's mode only applies when the file is created
+ 
+   const hooks: Record<string, unknown[]> = {};
+   for (const ev of HOOK_EVENTS) {
+diff -ruN a/apps/hub/src/agents.ts b/apps/hub/src/agents.ts
+--- a/apps/hub/src/agents.ts	2026-11-15 18:20:28.550680669 +0530
++++ b/apps/hub/src/agents.ts	2026-11-15 18:20:28.610111837 +0530
+@@ -369,7 +369,15 @@
+     // A launcher script that sets CLAUDE_CONFIG_DIR itself decides the account (and so the skills).
+     const effectiveConfigDir = (claudeBin.startsWith('/') ? launcherConfigDir(claudeBin) : null) ?? agent.claudeConfigDir;
+     const startedFrom = await this.startBranchFor(agent);
+-    const files = writeAgentFiles(project, agent, { path: wt.path, branch: wt.branch, taskKey, startedFrom }, this.skillsFor(project, effectiveConfigDir));
++    const token = randomBytes(24).toString('base64url');
++    const env = this.agentProcessEnv(agent, project, token);
++    const files = writeAgentFiles(project, agent, { path: wt.path, branch: wt.branch, taskKey, startedFrom }, this.skillsFor(project, effectiveConfigDir), {
++      CREW_AGENT: env.CREW_AGENT!,
++      CREW_AGENT_ID: env.CREW_AGENT_ID!,
++      CREW_PROJECT_ID: env.CREW_PROJECT_ID!,
++      CREW_HUB_URL: env.CREW_HUB_URL!,
++      CREW_SESSION_TOKEN: token,
++    });
+ 
+     // Resume this worktree's previous conversation if Claude actually saved it.
+     const last = this.db.lastSessionInWorktree(agent.id, wt.path);
+@@ -393,9 +401,6 @@
+       ...(opts.initialPrompt ? [opts.initialPrompt] : []),
+     ];
+ 
+-    const token = randomBytes(24).toString('base64url');
+-    const env = this.agentProcessEnv(agent, project, token);
+-
+     let proc: pty.IPty;
+     try {
+       proc = pty.spawn(claudeBin, args, {
+diff -ruN a/apps/hub/test/hub.test.ts b/apps/hub/test/hub.test.ts
+--- a/apps/hub/test/hub.test.ts	2026-11-15 18:20:28.571892925 +0530
++++ b/apps/hub/test/hub.test.ts	2026-11-15 18:20:28.610447519 +0530
+@@ -136,6 +136,10 @@
+   assert.ok(settings.hooks.Stop && settings.hooks.PostToolUse);
+   const mcp = JSON.parse(readFileSync(launchN.args[launchN.args.indexOf('--mcp-config') + 1], 'utf8'));
+   assert.ok(existsSync(mcp.mcpServers.crew.args[0]), 'MCP script path exists');
++  // Identity is in mcp.json too, so sessions that don't inherit the launch env (daemon forks, /mcp reconnect) connect.
++  assert.equal(mcp.mcpServers.crew.env.CREW_SESSION_TOKEN, launchN.env.CREW_SESSION_TOKEN);
++  assert.equal(mcp.mcpServers.crew.env.CREW_AGENT, 'nova');
++  assert.equal(mcp.mcpServers.crew.env.CREW_HUB_URL, launchN.env.CREW_HUB_URL);
+ 
+   const tA = launchA.env.CREW_SESSION_TOKEN;
+   const tN = launchN.env.CREW_SESSION_TOKEN;

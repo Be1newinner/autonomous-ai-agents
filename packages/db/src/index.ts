@@ -121,6 +121,7 @@ function toReview(r: Row): Review {
     details: String(r.details ?? ''),
     options: JSON.parse(String(r.options ?? '[]')) as ReviewOption[],
     suggestion: String(r.suggestion ?? ''),
+    source: r.source === 'terminal' ? 'terminal' : 'tool',
     status: String(r.status) as Review['status'],
     answer: r.answer == null ? null : String(r.answer),
     analysis: r.analysis == null ? null : String(r.analysis),
@@ -141,6 +142,7 @@ export interface NewReview {
   details: string;
   options: ReviewOption[];
   suggestion: string;
+  source?: 'tool' | 'terminal';
 }
 
 function toMessage(r: Row): Message {
@@ -378,14 +380,37 @@ export class CrewDb {
 
   // ---- sessions ------------------------------------------------------------
 
-  startSession(s: { agentId: string; claudeSessionId: string; worktreePath: string; branch: string }) {
+  startSession(s: { agentId: string; claudeSessionId: string; worktreePath: string; branch: string; taskKey?: string | null }) {
     const id = randomUUID();
     this.sql
       .prepare(
-        'INSERT INTO sessions (id, agent_id, claude_session_id, worktree_path, branch, started_at) VALUES (?, ?, ?, ?, ?, ?)',
+        'INSERT INTO sessions (id, agent_id, claude_session_id, worktree_path, branch, started_at, task_key) VALUES (?, ?, ?, ?, ?, ?, ?)',
       )
-      .run(id, s.agentId, s.claudeSessionId, s.worktreePath, s.branch, now());
+      .run(id, s.agentId, s.claudeSessionId, s.worktreePath, s.branch, now(), s.taskKey ?? null);
     return id;
+  }
+
+  setSessionLog(id: string, logPath: string) {
+    this.sql.prepare('UPDATE sessions SET log_path = ? WHERE id = ?').run(logPath, id);
+  }
+
+  /** An agent's past and current sessions, newest first: its work history, task by task. */
+  listSessions(agentId: string, limit = 200): SessionRecord[] {
+    return (this.sql.prepare('SELECT * FROM sessions WHERE agent_id = ? ORDER BY started_at DESC LIMIT ?').all(agentId, limit) as Row[]).map(toSessionRecord);
+  }
+
+  /** Sessions of every agent in a project, newest first. */
+  listProjectSessions(projectId: string, limit = 500): SessionRecord[] {
+    return (
+      this.sql
+        .prepare('SELECT s.* FROM sessions s JOIN agents a ON a.id = s.agent_id WHERE a.project_id = ? ORDER BY s.started_at DESC LIMIT ?')
+        .all(projectId, limit) as Row[]
+    ).map(toSessionRecord);
+  }
+
+  getSession(id: string): SessionRecord | null {
+    const r = this.sql.prepare('SELECT * FROM sessions WHERE id = ?').get(id) as Row | undefined;
+    return r ? toSessionRecord(r) : null;
   }
 
   setTranscriptPath(sessionRowId: string, transcriptPath: string) {
@@ -568,16 +593,21 @@ export class CrewDb {
     const { n } = this.sql.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS n FROM reviews WHERE project_id = ?').get(r.projectId) as { n: number };
     this.sql
       .prepare(
-        `INSERT INTO reviews (id, project_id, seq, agent_id, handle, branch, task_key, title, question, details, options, suggestion, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO reviews (id, project_id, seq, agent_id, handle, branch, task_key, title, question, details, options, suggestion, source, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, r.projectId, Number(n), r.agentId, r.handle, r.branch, r.taskKey, r.title, r.question, r.details, JSON.stringify(r.options), r.suggestion, now());
+      .run(id, r.projectId, Number(n), r.agentId, r.handle, r.branch, r.taskKey, r.title, r.question, r.details, JSON.stringify(r.options), r.suggestion, r.source ?? 'tool', now());
     return this.getReview(id)!;
   }
 
   getReview(id: string): Review | null {
     const r = this.sql.prepare('SELECT * FROM reviews WHERE id = ?').get(id) as Row | undefined;
     return r ? toReview(r) : null;
+  }
+
+  /** Open reviews this agent raised from its terminal (not through request_review). */
+  openTerminalReviews(agentId: string): Review[] {
+    return (this.sql.prepare("SELECT * FROM reviews WHERE agent_id = ? AND source = 'terminal' AND status = 'open'").all(agentId) as Row[]).map(toReview);
   }
 
   listReviews(projectId: string): Review[] {
@@ -619,4 +649,30 @@ export class CrewDb {
   recentAudit(limit = 100) {
     return this.sql.prepare('SELECT * FROM audit_log ORDER BY id DESC LIMIT ?').all(limit);
   }
+}
+
+export interface SessionRecord {
+  id: string;
+  agentId: string;
+  taskKey: string | null;
+  branch: string;
+  worktreePath: string;
+  startedAt: string;
+  endedAt: string | null;
+  exitCode: number | null;
+  logPath: string | null;
+}
+
+function toSessionRecord(r: Row): SessionRecord {
+  return {
+    id: String(r.id),
+    agentId: String(r.agent_id),
+    taskKey: r.task_key == null ? null : String(r.task_key),
+    branch: String(r.branch),
+    worktreePath: String(r.worktree_path),
+    startedAt: String(r.started_at),
+    endedAt: r.ended_at == null ? null : String(r.ended_at),
+    exitCode: r.exit_code == null ? null : Number(r.exit_code),
+    logPath: r.log_path == null ? null : String(r.log_path),
+  };
 }

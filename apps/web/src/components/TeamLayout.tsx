@@ -9,6 +9,9 @@ const STORAGE_KEY = 'crew.pmHeightPct';
 const MIN_PCT = 18;
 const MAX_PCT = 82;
 const MIN_PANE_WIDTH = 340;
+const GRID_GAP = 8;
+/** Narrowest a column may be dragged to, in px. */
+const MIN_COL_PX = 220;
 const DRAG_TYPE = 'application/x-crew-agent';
 
 function loadPct() {
@@ -30,19 +33,24 @@ export function TeamLayout({
   renderPane,
   onAddWorker,
   lay,
+  onDeselect,
 }: {
   lead: AgentView | null;
   workers: AgentView[];
   renderPane: (a: AgentView, controls: PaneLayoutControls) => ReactNode;
   onAddWorker: () => void;
   lay: LayoutApi;
+  /** When panes are picked from the agent list, closing a pane deselects it instead of hiding it. */
+  onDeselect?: (id: string) => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const grid = useRef<HTMLDivElement>(null);
   const [pct, setPct] = useState(40);
   const [dragging, setDragging] = useState(false);
   const [cols, setCols] = useState(2);
+  const [gridWidth, setGridWidth] = useState(0);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [colDrag, setColDrag] = useState<number | null>(null);
 
   useEffect(() => setPct(loadPct()), []);
 
@@ -50,7 +58,10 @@ export function TeamLayout({
   useEffect(() => {
     const el = grid.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setCols(Math.max(1, Math.floor(el.clientWidth / MIN_PANE_WIDTH))));
+    const ro = new ResizeObserver(() => {
+      setGridWidth(el.clientWidth);
+      setCols(Math.max(1, Math.floor(el.clientWidth / MIN_PANE_WIDTH)));
+    });
     ro.observe(el);
     return () => ro.disconnect();
   }, [workers.length]);
@@ -83,6 +94,51 @@ export function TeamLayout({
   const byId = new Map(workers.map((w) => [w.id, w]));
   const orderedIds = lay.ordered(ids);
   const shown = orderedIds.filter((id) => !layout.hidden.includes(id)).map((id) => byId.get(id)!);
+  // Never more columns than panes, so one selected agent fills the screen.
+  const colCount = Math.max(1, Math.min(cols, shown.length));
+  const weights = Array.from({ length: colCount }, (_, i) => layout.colWeights[i] ?? 1);
+  const weightTotal = weights.reduce((a, b) => a + b, 0);
+
+  // Dragging the border between column `colDrag` and the next one moves width between those two columns.
+  useEffect(() => {
+    if (colDrag === null) return;
+    const i = colDrag;
+    const move = (e: MouseEvent) => {
+      const el = grid.current;
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      const usable = r.width - GRID_GAP * (colCount - 1);
+      const px = weights.map((w) => (usable * w) / weightTotal);
+      const pairStart = px.slice(0, i).reduce((a, b) => a + b, 0) + GRID_GAP * i;
+      const pair = px[i]! + px[i + 1]!;
+      if (pair < MIN_COL_PX * 2) return;
+      const left = Math.min(pair - MIN_COL_PX, Math.max(MIN_COL_PX, e.clientX - r.left - pairStart));
+      const pairWeight = weights[i]! + weights[i + 1]!;
+      const next = [...weights];
+      next[i] = (pairWeight * left) / pair;
+      next[i + 1] = pairWeight - next[i]!;
+      lay.setColWeights(next);
+    };
+    const up = () => setColDrag(null);
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    return () => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+  }, [colDrag, colCount, weights.join(','), lay.setColWeights]);
+
+  /** Left edge (px) of the border after column `i`, centered in the gap. */
+  const borderLeft = (i: number, width: number) => {
+    const usable = width - GRID_GAP * (colCount - 1);
+    const before = weights.slice(0, i + 1).reduce((a, b) => a + b, 0);
+    return (usable * before) / weightTotal + GRID_GAP * i + GRID_GAP / 2;
+  };
+
   const hiddenAgents = [...workers, ...(lead ? [lead] : [])].filter((a) => layout.hidden.includes(a.id));
   const leadHidden = Boolean(lead && layout.hidden.includes(lead.id));
 
@@ -94,7 +150,7 @@ export function TeamLayout({
       onShrink: () => lay.shrink(a.id),
       onMoveLeft: i > 0 ? () => lay.moveTo(a.id, shown[i - 1]!.id, ids) : undefined,
       onMoveRight: i >= 0 && i < shown.length - 1 ? () => lay.moveTo(shown[i + 1]!.id, a.id, ids) : undefined,
-      onHide: () => lay.hide(a.id),
+      onHide: () => (onDeselect ? onDeselect(a.id) : lay.hide(a.id)),
       draggable: true,
       onDragStart: (e) => {
         e.dataTransfer.setData(DRAG_TYPE, a.id);
@@ -120,16 +176,34 @@ export function TeamLayout({
   const developers = (
     <div
       ref={grid}
-      className="grid min-h-0 flex-1 auto-rows-fr gap-2"
-      style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridAutoFlow: 'dense' }}
+      className="relative grid min-h-0 flex-1 auto-rows-fr gap-2"
+      style={{ gridTemplateColumns: weights.map((w) => `minmax(0, ${w}fr)`).join(' '), gridAutoFlow: 'dense' }}
     >
+      {colCount > 1 &&
+        weights.slice(0, -1).map((_, i) => (
+          <div
+            key={`border-${i}`}
+            role="separator"
+            aria-orientation="vertical"
+            title="Drag to resize the columns (double-click to reset)"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              setColDrag(i);
+            }}
+            onDoubleClick={() => lay.setColWeights([])}
+            className="group absolute bottom-0 top-0 z-20 flex w-3 -translate-x-1/2 cursor-col-resize justify-center"
+            style={{ left: borderLeft(i, gridWidth) }}
+          >
+            <div className={`h-full w-0.5 rounded-full transition-colors ${colDrag === i ? 'bg-violet-500' : 'bg-transparent group-hover:bg-violet-500/70'}`} />
+          </div>
+        ))}
       {shown.map((a) => {
         const size = layout.size[a.id] ?? 1;
         return (
           <div
             key={a.id}
             className={`min-h-0 min-w-0 rounded-lg ${dropTarget === a.id ? 'ring-2 ring-violet-500' : ''}`}
-            style={{ gridColumn: `span ${Math.min(size >= 2 ? 2 : 1, cols)}`, gridRow: size === 3 ? 'span 2' : undefined }}
+            style={{ gridColumn: `span ${Math.min(size >= 2 ? 2 : 1, colCount)}`, gridRow: size === 3 ? 'span 2' : undefined }}
             onDragOver={(e) => {
               if (!e.dataTransfer.types.includes(DRAG_TYPE)) return;
               e.preventDefault();

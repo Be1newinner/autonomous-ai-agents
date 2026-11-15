@@ -137,4 +137,13 @@ export const migrations: string[] = [
   );
   CREATE INDEX reviews_project ON reviews(project_id, status, created_at);
   `,
+
+  /* 6: sessions remember their task and where their terminal output was saved (history) */ `
+  ALTER TABLE sessions ADD COLUMN task_key TEXT;
+  ALTER TABLE sessions ADD COLUMN log_path TEXT;
+  `,
+
+  /* 7: where a review came from: the request_review tool, or a question the agent asked in its terminal */ `
+  ALTER TABLE reviews ADD COLUMN source TEXT NOT NULL DEFAULT 'tool';
+  `,
 ];

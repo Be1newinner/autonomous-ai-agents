@@ -12,6 +12,8 @@ export interface Layout {
   hidden: string[];
   /** Pane size: 1 = normal, 2 = double width, 3 = double width and height. */
   size: Record<string, 1 | 2 | 3>;
+  /** Relative widths of the developer grid's columns (dragged by their borders). Missing = 1. */
+  colWeights: number[];
   commsWidth: number;
   commsHidden: boolean;
   sidebarWidth: number;
@@ -27,6 +29,7 @@ const DEFAULT: Layout = {
   order: [],
   hidden: [],
   size: {},
+  colWeights: [],
   commsWidth: LIMITS.comms.def,
   commsHidden: false,
   sidebarWidth: LIMITS.sidebar.def,
@@ -98,6 +101,7 @@ export function useLayout(projectId: string | null) {
     showAll: () => update((l) => ({ ...l, hidden: [] })),
     grow: (id: string) => update((l) => ({ ...l, size: { ...l.size, [id]: Math.min(3, (l.size[id] ?? 1) + 1) as 1 | 2 | 3 } })),
     shrink: (id: string) => update((l) => ({ ...l, size: { ...l.size, [id]: Math.max(1, (l.size[id] ?? 1) - 1) as 1 | 2 | 3 } })),
+    setColWeights: (w: number[]) => update((l) => ({ ...l, colWeights: w })),
     setCommsWidth: (w: number) => update((l) => ({ ...l, commsWidth: clamp(Math.round(w), LIMITS.comms.min, LIMITS.comms.max) })),
     toggleComms: () => update((l) => ({ ...l, commsHidden: !l.commsHidden })),
     setSidebarWidth: (w: number) => update((l) => ({ ...l, sidebarWidth: clamp(Math.round(w), LIMITS.sidebar.min, LIMITS.sidebar.max) })),

@@ -79,6 +79,39 @@ export class ReviewService {
     return review;
   }
 
+  /**
+   * A question the agent asked in its terminal instead of through request_review: it shows up
+   * in Reviews too, so the human doesn't miss it. Skips a question that's already open.
+   */
+  createFromTerminal(agent: Agent, q: { title: string; question: string; options?: { label: string; description?: string }[] }): Review | null {
+    const open = this.db.openTerminalReviews(agent.id);
+    if (open.some((r) => r.question === q.question.trim())) return null;
+    const view = this.agents.view(agent);
+    const review = this.db.addReview({
+      projectId: agent.projectId,
+      agentId: agent.id,
+      handle: agent.handle,
+      branch: view.branch,
+      taskKey: agent.taskKey,
+      title: q.title.trim() || 'Question from the agent',
+      question: q.question.trim(),
+      details: `Asked in @${agent.handle}'s terminal. Answer here, or type the answer in the terminal.`,
+      options: (q.options ?? []).map((o) => ({ label: o.label, description: o.description ?? '', pros: [], cons: [] })),
+      suggestion: '',
+      source: 'terminal',
+    });
+    this.db.audit(agent.handle, 'review.create', review.id, { seq: review.seq, title: review.title, source: 'terminal' });
+    this.publish(review);
+    return review;
+  }
+
+  /** The agent got its answer (typed in the terminal): close what it had open from there. */
+  closeTerminalReviews(agentId: string, note = 'Answered in the terminal.') {
+    for (const r of this.db.openTerminalReviews(agentId)) {
+      this.publish(this.db.updateReview(r.id, { status: 'answered', answer: note })!);
+    }
+  }
+
   /** The human decides: the answer goes to the developer through Team comms. */
   answer(id: string, a: { option?: string | null; message?: string | null }): Review {
     const r = this.get(id);
