@@ -136,6 +136,10 @@ test('full flow: project, agents, worktrees, hooks, messaging', async () => {
   assert.ok(settings.hooks.Stop && settings.hooks.PostToolUse);
   const mcp = JSON.parse(readFileSync(launchN.args[launchN.args.indexOf('--mcp-config') + 1], 'utf8'));
   assert.ok(existsSync(mcp.mcpServers.crew.args[0]), 'MCP script path exists');
+  // Identity is in mcp.json too, so sessions that don't inherit the launch env (daemon forks, /mcp reconnect) connect.
+  assert.equal(mcp.mcpServers.crew.env.CREW_SESSION_TOKEN, launchN.env.CREW_SESSION_TOKEN);
+  assert.equal(mcp.mcpServers.crew.env.CREW_AGENT, 'nova');
+  assert.equal(mcp.mcpServers.crew.env.CREW_HUB_URL, launchN.env.CREW_HUB_URL);
 
   const tA = launchA.env.CREW_SESSION_TOKEN;
   const tN = launchN.env.CREW_SESSION_TOKEN;

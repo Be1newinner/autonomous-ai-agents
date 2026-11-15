@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Agent, Project, SkillInfo } from '@crew/shared/types';
 import { crewHome, paths } from '@crew/shared';
@@ -23,7 +23,9 @@ export interface AgentFiles {
 
 /**
  * Writes the files a `claude` process needs to join the crew:
- *  - mcp.json: the crew MCP server (identity comes from env, not from this file)
+ *  - mcp.json: the crew MCP server. Its identity (CREW_* incl. the session token) is written into
+ *    the server's `env` block so sessions that do not inherit the launcher's environment (daemon
+ *    forks, /mcp reconnects) still connect. Rewritten on every launch; the file is 0600.
  *  - settings.json: hooks that report status and deliver messages, plus deny rules
  *  - system-prompt.md: persona appended to Claude Code's default system prompt
  */
@@ -32,6 +34,7 @@ export function writeAgentFiles(
   agent: Agent,
   wt: { path: string; branch: string; taskKey: string; startedFrom: string },
   allSkills: SkillInfo[],
+  mcpEnv: Record<string, string> = {},
 ): AgentFiles {
   const dir = paths.agentDir(agent.id);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -40,8 +43,10 @@ export function writeAgentFiles(
   const mcpConfig = join(dir, 'mcp.json');
   writeFileSync(
     mcpConfig,
-    JSON.stringify({ mcpServers: { crew: { type: 'stdio', command: node, args: [MCP_SCRIPT] } } }, null, 2),
+    JSON.stringify({ mcpServers: { crew: { type: 'stdio', command: node, args: [MCP_SCRIPT], env: mcpEnv } } }, null, 2),
+    { mode: 0o600 },
   );
+  chmodSync(mcpConfig, 0o600); // writeFileSync's mode only applies when the file is created
 
   const hooks: Record<string, unknown[]> = {};
   for (const ev of HOOK_EVENTS) {

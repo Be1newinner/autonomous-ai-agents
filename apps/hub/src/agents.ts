@@ -369,7 +369,15 @@ export class AgentManager {
     // A launcher script that sets CLAUDE_CONFIG_DIR itself decides the account (and so the skills).
     const effectiveConfigDir = (claudeBin.startsWith('/') ? launcherConfigDir(claudeBin) : null) ?? agent.claudeConfigDir;
     const startedFrom = await this.startBranchFor(agent);
-    const files = writeAgentFiles(project, agent, { path: wt.path, branch: wt.branch, taskKey, startedFrom }, this.skillsFor(project, effectiveConfigDir));
+    const token = randomBytes(24).toString('base64url');
+    const env = this.agentProcessEnv(agent, project, token);
+    const files = writeAgentFiles(project, agent, { path: wt.path, branch: wt.branch, taskKey, startedFrom }, this.skillsFor(project, effectiveConfigDir), {
+      CREW_AGENT: env.CREW_AGENT!,
+      CREW_AGENT_ID: env.CREW_AGENT_ID!,
+      CREW_PROJECT_ID: env.CREW_PROJECT_ID!,
+      CREW_HUB_URL: env.CREW_HUB_URL!,
+      CREW_SESSION_TOKEN: token,
+    });
 
     // Resume this worktree's previous conversation if Claude actually saved it.
     const last = this.db.lastSessionInWorktree(agent.id, wt.path);
@@ -392,9 +400,6 @@ export class AgentManager {
       ...(model ? ['--model', model] : []),
       ...(opts.initialPrompt ? [opts.initialPrompt] : []),
     ];
-
-    const token = randomBytes(24).toString('base64url');
-    const env = this.agentProcessEnv(agent, project, token);
 
     let proc: pty.IPty;
     try {
