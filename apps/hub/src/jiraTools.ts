@@ -2,6 +2,7 @@
 // developer's own Jira account, or the admin account for the Project Manager
 // (the Lead). Developers can only act on issues assigned to them, can't close
 // issues, and can't work at all until they have their own Jira account.
+import { existsSync } from 'node:fs';
 import { z } from 'zod';
 import type { CrewDb } from '@crew/db';
 import { branchFor } from '@crew/git-worktrees';
@@ -10,6 +11,7 @@ import type { Agent } from '@crew/shared/types';
 import { HttpError, type AgentManager } from './agents.ts';
 import type { JiraService } from './jira.ts';
 import { SYSTEM, type Messaging } from './messaging.ts';
+import { verifyWork } from './verify.ts';
 
 type Tool = (a: Agent, body: unknown) => Promise<string>;
 
@@ -142,6 +144,18 @@ export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, mes
       const t = await client.findTransition(key, b.to);
       if (!a.isLead && t.toCategory === 'done') {
         throw new HttpError(403, `Only the Project Manager or the human can move issues to "${t.to}". Move it to review instead.`);
+      }
+      // Quality gate: unfinished or failing work doesn't go to review.
+      const handingOver = !a.isLead && key === db.getAgent(a.id)?.taskKey && (t.toCategory === 'done' || /review|qa|test/i.test(t.to));
+      if (handingOver) {
+        const wt = agents.view(a).worktreePath;
+        if (wt && existsSync(wt)) {
+          const check = await verifyWork(wt, db.getProject(a.projectId)!.settings.verifyCommands);
+          if (!check.ok) {
+            db.audit(a.handle, 'task.verify-failed', key);
+            throw new HttpError(422, `${key} was not moved to "${t.to}". ${check.report}`);
+          }
+        }
       }
       await client.transition(key, t.id);
       db.patchTask(a.projectId, key, { status: t.to, statusCategory: t.toCategory });

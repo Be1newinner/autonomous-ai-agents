@@ -8,7 +8,7 @@ const run = promisify(execFile);
 
 export class GitError extends Error {}
 
-async function git(cwd: string, args: string[]): Promise<string> {
+export async function git(cwd: string, args: string[]): Promise<string> {
   try {
     const { stdout } = await run('git', args, { cwd, maxBuffer: 32 * 1024 * 1024 });
     return stdout.trim();

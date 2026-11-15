@@ -106,6 +106,9 @@ function GeneralCard({ project, onChanged }: { project: ProjectFull; onChanged: 
   const [autoPickTasks, setAutoPickTasks] = useState(s.autoPickTasks);
   const [copy, setCopy] = useState(s.worktreeCopy.join('\n'));
   const [setup, setSetup] = useState(s.worktreeSetup.join('\n'));
+  const [verify, setVerify] = useState((s.verifyCommands ?? []).join('\n'));
+  const [requireAcceptance, setRequireAcceptance] = useState(s.requireAcceptance ?? true);
+  const [reviewBeforeMerge, setReviewBeforeMerge] = useState(s.reviewBeforeMerge ?? true);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [branches, setBranches] = useState<{ branches: string[]; suggested: string | null } | null>(null);
@@ -132,6 +135,9 @@ function GeneralCard({ project, onChanged }: { project: ProjectFull; onChanged: 
           rootBranch: rootBranch.trim() || null,
           worktreeCopy: lines(copy),
           worktreeSetup: lines(setup),
+          verifyCommands: lines(verify),
+          requireAcceptance,
+          reviewBeforeMerge,
         },
       });
       setSaved(true);
@@ -224,6 +230,20 @@ function GeneralCard({ project, onChanged }: { project: ProjectFull; onChanged: 
             <textarea className={`${inputCls} h-20 font-mono text-xs`} value={setup} onChange={(e) => setSetup(e.target.value)} placeholder="pnpm install" />
           </Field>
         </div>
+        <Field
+          label="Checks before a task can go to review"
+          hint="One shell command per line (e.g. pnpm typecheck, pnpm test). They run in the developer's worktree; a failure sends the output back to the developer. The work must also be committed."
+        >
+          <textarea className={`${inputCls} h-16 font-mono text-xs`} value={verify} onChange={(e) => setVerify(e.target.value)} placeholder="pnpm typecheck&#10;pnpm test" />
+        </Field>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={requireAcceptance} onChange={(e) => setRequireAcceptance(e.target.checked)} />
+          Every task needs acceptance criteria before it can be assigned
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={reviewBeforeMerge} onChange={(e) => setReviewBeforeMerge(e.target.checked)} />
+          A cheap model checks the diff against the acceptance criteria before the Project Manager merges
+        </label>
         <ErrorText>{error}</ErrorText>
         <div className="flex items-center justify-end gap-2">
           {saved && <span className="text-xs text-emerald-300">Saved to crew.json</span>}

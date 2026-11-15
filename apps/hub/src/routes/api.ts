@@ -93,6 +93,9 @@ const projectPatchSchema = z.object({
       autoStartLead: z.boolean().optional(),
       autoPickTasks: z.boolean().optional(),
       rootBranch: z.string().max(200).nullish(),
+      verifyCommands: z.array(z.string().max(1000)).max(10).optional(),
+      requireAcceptance: z.boolean().optional(),
+      reviewBeforeMerge: z.boolean().optional(),
     })
     .optional(),
 });

@@ -27,6 +27,9 @@ export const DEFAULT_PROJECT_SETTINGS: ProjectSettings = {
   autoStartLead: true,
   autoPickTasks: true,
   rootBranch: null,
+  verifyCommands: [],
+  requireAcceptance: true,
+  reviewBeforeMerge: true,
 };
 
 function parseSettings(raw: unknown): ProjectSettings {
