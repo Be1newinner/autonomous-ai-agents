@@ -200,14 +200,14 @@ test('the Project Manager can use its own Jira account, or fall back to the admi
 
   const key = fake.addIssue({ summary: 'Billing page' });
   fake.requests.length = 0;
-  const denied = await tool(token, 'jira_assign', { key, agent: 'dev' });
+  const denied = await tool(token, 'jira_assign', { key, agent: 'dev', acceptance: ['it works'] });
   assert.equal(denied.status, 403);
   assert.match(denied.body.error, /Your Jira account \(PM Bot\) isn't allowed to assign issues/);
   assert.ok(fake.requests.some((r) => r.user === 'pm@x.io'), 'the PM used its own account');
 
   // Disconnect: the PM falls back to the project's admin account.
   await api('DELETE', `/agents/${pm.id}/jira`);
-  const ok = await tool(token, 'jira_assign', { key, agent: 'dev' });
+  const ok = await tool(token, 'jira_assign', { key, agent: 'dev', acceptance: ['it works'] });
   assert.equal(ok.status, 200, JSON.stringify(ok.body));
   assert.equal(fake.issues.get(key).assignee, 'acc-dev');
   await api('POST', `/projects/${p.id}/stop-all`);

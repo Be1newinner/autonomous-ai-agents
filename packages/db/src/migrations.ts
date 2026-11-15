@@ -154,4 +154,16 @@ export const migrations: string[] = [
   ALTER TABLE sessions ADD COLUMN cache_creation_tokens INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE sessions ADD COLUMN turns INTEGER NOT NULL DEFAULT 0;
   `,
+
+  /* 9: what "done" means for a task and which files it may touch (kept apart from Jira-synced columns),
+        and how big the session's context was on its last turn */ `
+  CREATE TABLE task_meta (
+    project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    key         TEXT NOT NULL,
+    acceptance  TEXT NOT NULL DEFAULT '[]',
+    scope       TEXT NOT NULL DEFAULT '[]',
+    PRIMARY KEY (project_id, key)
+  );
+  ALTER TABLE sessions ADD COLUMN context_tokens INTEGER NOT NULL DEFAULT 0;
+  `,
 ];

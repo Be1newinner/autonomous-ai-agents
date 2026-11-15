@@ -109,6 +109,13 @@ function toTask(r: Row): Task {
   };
 }
 
+export interface TaskMeta {
+  /** What "done" means, one criterion per entry. */
+  acceptance: string[];
+  /** Paths (files or folders) the task is expected to touch. */
+  scope: string[];
+}
+
 export type TaskInput = Omit<Task, 'projectId' | 'agentId'>;
 
 function toReview(r: Row): Review {
@@ -583,6 +590,41 @@ export class CrewDb {
       vals.push(v as string | null);
     }
     if (sets.length) this.sql.prepare(`UPDATE tasks SET ${sets.join(', ')} WHERE project_id = ? AND key = ?`).run(...vals, projectId, key);
+  }
+
+  getTaskMeta(projectId: string, key: string): TaskMeta {
+    const r = this.sql.prepare('SELECT acceptance, scope FROM task_meta WHERE project_id = ? AND key = ?').get(projectId, key) as Row | undefined;
+    return { acceptance: JSON.parse(String(r?.acceptance ?? '[]')), scope: JSON.parse(String(r?.scope ?? '[]')) };
+  }
+
+  /** Sets what "done" means and/or the files a task may touch. Fields left out are kept. */
+  setTaskMeta(projectId: string, key: string, patch: Partial<TaskMeta>) {
+    const cur = this.getTaskMeta(projectId, key);
+    const next = { acceptance: patch.acceptance ?? cur.acceptance, scope: patch.scope ?? cur.scope };
+    this.sql
+      .prepare(
+        `INSERT INTO task_meta (project_id, key, acceptance, scope) VALUES (?, ?, ?, ?)
+         ON CONFLICT(project_id, key) DO UPDATE SET acceptance = excluded.acceptance, scope = excluded.scope`,
+      )
+      .run(projectId, key, JSON.stringify(next.acceptance), JSON.stringify(next.scope));
+  }
+
+  /** Scopes of every task that has one, with the task's current status (for overlap checks). */
+  listTaskScopes(projectId: string): { key: string; scope: string[]; statusCategory: string | null; assigneeName: string | null }[] {
+    return (
+      this.sql
+        .prepare(
+          `SELECT m.key, m.scope, t.status_category, t.assignee_name FROM task_meta m
+           LEFT JOIN tasks t ON t.project_id = m.project_id AND t.key = m.key
+           WHERE m.project_id = ? AND m.scope != '[]'`,
+        )
+        .all(projectId) as Row[]
+    ).map((r) => ({
+      key: String(r.key),
+      scope: JSON.parse(String(r.scope)),
+      statusCategory: r.status_category == null ? null : String(r.status_category),
+      assigneeName: r.assignee_name == null ? null : String(r.assignee_name),
+    }));
   }
 
   listTasks(projectId: string): Task[] {
