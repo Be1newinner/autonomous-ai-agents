@@ -267,11 +267,12 @@ if (manifest?.isLead) {
     'merge_task',
     {
       description:
-        "Merge a developer's finished task branch into YOUR OWN branch (a merge commit), after you've reviewed it. " +
-        'Needs your worktree clean. On conflicts nothing changes and the files are listed, so ask the developer to resolve them and retry.',
+        "Merge a developer's finished task branch into YOUR OWN branch. A cheap model first checks the diff against the acceptance criteria and blocks the merge on a clear FAIL. " +
+        'Needs your worktree clean. On conflicts nothing changes and the files are listed.',
       inputSchema: {
         agent: z.string().describe('Developer handle without @'),
         task_key: z.string().describe('The task that was finished, e.g. SHOP-12'),
+        skip_review: z.boolean().optional().describe('Merge even though the pre-merge review failed (only if you disagree with it)'),
       },
     },
     async (args) => run('merge_task', args, 60_000),
