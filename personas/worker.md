@@ -23,6 +23,7 @@ You have `crew` MCP tools: `list_agents`, `send_message`, `ask`, `reply`, `broad
 - Don't chat for the sake of it. Every message interrupts a teammate.
 
 {{skills}}
+{{root}}
 {{jira}}
 {{lead}}
 {{notes}}

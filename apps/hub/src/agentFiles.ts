@@ -97,6 +97,9 @@ export function writeAgentFiles(
     lead: leadTpl,
     skills: skillsSection(agent, allSkills),
     jira: jiraSection(project, agent),
+    root: project.settings.rootBranch
+      ? `## Root branch\nThis project has a root branch, \`${project.settings.rootBranch}\`. Every agent's worktree, yours included, was created from it. Branch only from it, and don't base work on any other branch.\n`
+      : '',
     notes: agent.personaNotes ? `## Notes from the human\n${agent.personaNotes}\n` : '',
   });
   writeFileSync(join(dir, 'system-prompt.md'), systemPrompt);

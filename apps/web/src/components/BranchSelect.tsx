@@ -10,6 +10,8 @@ interface Branches {
   leadBranch?: string;
   /** Where the Project Manager starts by default (the project's base branch, or main if that's gone). */
   defaultBranch?: string;
+  /** Strict root branch: when set, every agent starts from it and nothing else can be picked. */
+  rootBranch?: string | null;
 }
 
 const cache = new Map<string, Promise<Branches>>();
@@ -44,6 +46,15 @@ export function BranchSelect({
   const fallback = isLead ? (data?.defaultBranch ?? projectDefault) : (data?.leadBranch ?? projectDefault);
   const defaultMissing = data !== null && !data.branches.includes(fallback);
   const valueMissing = data !== null && value !== '' && !data.branches.includes(value);
+
+  if (data?.rootBranch) {
+    return (
+      <div className="space-y-1">
+        <div className={`${inputCls} cursor-not-allowed opacity-70`}>⎇ {data.rootBranch}</div>
+        <p className="text-[11px] text-muted">Locked: this project's root branch. Every agent's worktree is created from it. Change it in Settings → Project.</p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-1">

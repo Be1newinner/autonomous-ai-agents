@@ -108,8 +108,19 @@ export class AgentManager {
    *  3. the project's base branch.
    */
   async startBranchFor(agent: Agent): Promise<string> {
-    if (agent.baseBranch) return agent.baseBranch; // picked explicitly: never silently replaced
     const project = this.db.getProject(agent.projectId)!;
+    // A root branch is strict: everyone starts from it, whatever was picked, with no fallback.
+    const root = project.settings.rootBranch;
+    if (root) {
+      if (!(await branchExists(project.repoPath, root))) {
+        throw new HttpError(
+          409,
+          `The project's root branch "${root}" doesn't exist (locally or on origin), so no worktree can be created. Create it, or change the root branch in Settings → Project.`,
+        );
+      }
+      return root;
+    }
+    if (agent.baseBranch) return agent.baseBranch; // picked explicitly: never silently replaced
     if (!agent.isLead) {
       const fromLead = await this.leadBranch(agent.projectId);
       if (fromLead && (await branchExists(project.repoPath, fromLead))) return fromLead;

@@ -98,6 +98,7 @@ function GeneralCard({ project, onChanged }: { project: ProjectFull; onChanged: 
   const s = project.settings;
   const [name, setName] = useState(project.name);
   const [baseBranch, setBaseBranch] = useState(project.baseBranch);
+  const [rootBranch, setRootBranch] = useState(s.rootBranch ?? '');
   const [defaultModel, setDefaultModel] = useState(s.defaultModel ?? '');
   const [defaultSubagentModel, setDefaultSubagentModel] = useState(s.defaultSubagentModel ?? '');
   const [defaultPermissionMode, setDefaultPermissionMode] = useState<string>(s.defaultPermissionMode);
@@ -128,6 +129,7 @@ function GeneralCard({ project, onChanged }: { project: ProjectFull; onChanged: 
           defaultPermissionMode,
           autoStartLead,
           autoPickTasks,
+          rootBranch: rootBranch.trim() || null,
           worktreeCopy: lines(copy),
           worktreeSetup: lines(setup),
         },
@@ -161,6 +163,20 @@ function GeneralCard({ project, onChanged }: { project: ProjectFull; onChanged: 
               <input className={inputCls} value={baseBranch} onChange={(e) => setBaseBranch(e.target.value)} />
             )}
             {baseMissing && <span className="mt-1 block text-[11px] text-red-300">This branch doesn't exist any more, so agents can't start. Pick another and Save.</span>}
+          </Field>
+          <Field
+            label="Root branch"
+            hint="Strict: every agent's worktree, the Project Manager's included, is created from this branch only. Agents can't pick another. Leave empty for the flexible behaviour. Applies to worktrees created from now on."
+          >
+            <select className={inputCls} value={rootBranch} onChange={(e) => setRootBranch(e.target.value)}>
+              <option value="">None (flexible)</option>
+              {rootBranch && branches && !branches.branches.includes(rootBranch) && <option value={rootBranch}>{rootBranch} (no longer exists!)</option>}
+              {(branches?.branches ?? []).map((b) => (
+                <option key={b} value={b}>
+                  {b}
+                </option>
+              ))}
+            </select>
           </Field>
           <Field label="Default main agent model">
             <select className={inputCls} value={defaultModel} onChange={(e) => setDefaultModel(e.target.value)}>

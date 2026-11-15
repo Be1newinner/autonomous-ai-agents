@@ -90,6 +90,14 @@ export async function branchExists(repo: string, branch: string): Promise<boolea
   return false;
 }
 
+/** True if `name` is a legal git branch name (no spaces, no `..`, etc.). */
+export async function isValidBranchName(repo: string, name: string): Promise<boolean> {
+  return git(repo, ['check-ref-format', '--branch', name]).then(
+    () => true,
+    () => false,
+  );
+}
+
 export async function listWorktrees(repo: string): Promise<Worktree[]> {
   const out = await git(repo, ['worktree', 'list', '--porcelain']);
   const result: Worktree[] = [];

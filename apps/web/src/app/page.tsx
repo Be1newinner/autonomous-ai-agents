@@ -241,8 +241,25 @@ export default function Home() {
         </div>
 
         {project && project.baseBranchOk === false && (
-          <div className="border-b border-red-500/30 bg-red-500/10 px-3 py-1.5 text-xs text-red-200">
-            The base branch <code>{project.baseBranch}</code> doesn't exist any more, so agents can't start.{' '}
+          <div className="flex flex-wrap items-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-200">
+            <span>
+              The base branch <code>{project.baseBranch}</code> doesn't exist any more. Agents without a picked branch start from the repo's main branch instead.
+            </span>
+            <button
+              className="underline"
+              onClick={async () => {
+                try {
+                  const b = await api<{ suggested: string | null }>('GET', `/projects/${project.id}/branches`);
+                  if (!b.suggested) return setView('settings');
+                  await api('PATCH', `/projects/${project.id}`, { baseBranch: b.suggested });
+                  refreshAll();
+                } catch {
+                  setView('settings');
+                }
+              }}
+            >
+              Use the main branch
+            </button>
             <button className="underline" onClick={() => setView('settings')}>
               Pick another in Settings → Project
             </button>

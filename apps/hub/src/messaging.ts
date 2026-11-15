@@ -7,7 +7,7 @@ import { HttpError, type AgentManager } from './agents.ts';
 
 /** Messages between one pair of agents in this window before the loop guard trips. */
 export const LOOP_WINDOW_MS = 10 * 60 * 1000;
-export const LOOP_LIMIT = 40;
+export const LOOP_LIMIT = 12;
 
 export const HUMAN = 'human';
 export const SYSTEM = 'crew';

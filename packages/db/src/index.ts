@@ -26,6 +26,7 @@ export const DEFAULT_PROJECT_SETTINGS: ProjectSettings = {
   defaultPermissionMode: 'manual',
   autoStartLead: true,
   autoPickTasks: true,
+  rootBranch: null,
 };
 
 function parseSettings(raw: unknown): ProjectSettings {

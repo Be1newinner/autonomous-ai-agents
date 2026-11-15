@@ -38,6 +38,11 @@ export interface ProjectSettings {
   autoStartLead: boolean;
   /** With Jira: developers start their next assigned open issue on their own (on start, and after finishing one). */
   autoPickTasks: boolean;
+  /**
+   * The project's root branch. When set, every agent's worktree (the Project Manager's included)
+   * is created strictly from it: no per-agent branch, no fallback. null = the flexible behaviour.
+   */
+  rootBranch: string | null;
 }
 
 export interface Project {
