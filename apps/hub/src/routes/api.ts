@@ -539,6 +539,35 @@ export function apiRouter(db: CrewDb, agents: AgentManager, messaging: Messaging
     res.json(historyItems(p.id, db.listProjectSessions(p.id)));
   });
 
+  /** Token usage per agent and per task, summed over their sessions. */
+  r.get('/projects/:id/usage', (req, res) => {
+    const p = project(req.params.id);
+    const sessions = db.listProjectSessions(p.id, 5000);
+    const sum = () => ({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, turns: 0, sessions: 0 });
+    const add = (t: ReturnType<typeof sum>, s: (typeof sessions)[number]) => {
+      t.inputTokens += s.inputTokens;
+      t.outputTokens += s.outputTokens;
+      t.cacheReadTokens += s.cacheReadTokens;
+      t.cacheCreationTokens += s.cacheCreationTokens;
+      t.turns += s.turns;
+      t.sessions++;
+    };
+    const total = sum();
+    const byAgent = new Map<string, ReturnType<typeof sum>>();
+    const byTask = new Map<string, ReturnType<typeof sum>>();
+    for (const s of sessions) {
+      add(total, s);
+      const h = db.getAgent(s.agentId)?.handle ?? '?';
+      add(byAgent.get(h) ?? byAgent.set(h, sum()).get(h)!, s);
+      if (s.taskKey) add(byTask.get(s.taskKey) ?? byTask.set(s.taskKey, sum()).get(s.taskKey)!, s);
+    }
+    res.json({
+      total,
+      byAgent: [...byAgent].map(([handle, u]) => ({ handle, ...u })),
+      byTask: [...byTask].map(([taskKey, u]) => ({ taskKey, ...u })),
+    });
+  });
+
   /** The saved terminal output of one past session (raw, for a terminal to replay). */
   r.get('/sessions/:id/log', (req, res) => {
     const s = db.getSession(String(req.params.id));

@@ -417,6 +417,12 @@ export class CrewDb {
     this.sql.prepare('UPDATE sessions SET transcript_path = ? WHERE id = ?').run(transcriptPath, sessionRowId);
   }
 
+  setSessionUsage(id: string, u: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheCreationTokens: number; turns: number }) {
+    this.sql
+      .prepare('UPDATE sessions SET input_tokens = ?, output_tokens = ?, cache_read_tokens = ?, cache_creation_tokens = ?, turns = ? WHERE id = ?')
+      .run(u.inputTokens, u.outputTokens, u.cacheReadTokens, u.cacheCreationTokens, u.turns, id);
+  }
+
   endSession(id: string, exitCode: number | null) {
     this.sql.prepare('UPDATE sessions SET ended_at = ?, exit_code = ? WHERE id = ?').run(now(), exitCode, id);
   }
@@ -661,6 +667,11 @@ export interface SessionRecord {
   endedAt: string | null;
   exitCode: number | null;
   logPath: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheCreationTokens: number;
+  turns: number;
 }
 
 function toSessionRecord(r: Row): SessionRecord {
@@ -674,5 +685,10 @@ function toSessionRecord(r: Row): SessionRecord {
     endedAt: r.ended_at == null ? null : String(r.ended_at),
     exitCode: r.exit_code == null ? null : Number(r.exit_code),
     logPath: r.log_path == null ? null : String(r.log_path),
+    inputTokens: Number(r.input_tokens ?? 0),
+    outputTokens: Number(r.output_tokens ?? 0),
+    cacheReadTokens: Number(r.cache_read_tokens ?? 0),
+    cacheCreationTokens: Number(r.cache_creation_tokens ?? 0),
+    turns: Number(r.turns ?? 0),
   };
 }

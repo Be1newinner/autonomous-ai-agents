@@ -146,4 +146,12 @@ export const migrations: string[] = [
   /* 7: where a review came from: the request_review tool, or a question the agent asked in its terminal */ `
   ALTER TABLE reviews ADD COLUMN source TEXT NOT NULL DEFAULT 'tool';
   `,
+
+  /* 8: token usage per session, read from the Claude Code transcript */ `
+  ALTER TABLE sessions ADD COLUMN input_tokens INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE sessions ADD COLUMN output_tokens INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE sessions ADD COLUMN cache_read_tokens INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE sessions ADD COLUMN cache_creation_tokens INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE sessions ADD COLUMN turns INTEGER NOT NULL DEFAULT 0;
+  `,
 ];

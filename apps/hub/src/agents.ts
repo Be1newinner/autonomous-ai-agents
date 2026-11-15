@@ -10,6 +10,7 @@ import type { Agent, AgentStatus, AgentView, Project, SkillInfo, UsageLimit } fr
 import type { Bus } from './bus.ts';
 import type { HubConfig } from './config.ts';
 import { writeAgentFiles } from './agentFiles.ts';
+import { usageFromFile } from './usage.ts';
 import { launcherConfigDir } from './claudeInstalls.ts';
 import { accountKey, detectUsageLimit, limitActive, stripAnsi } from './usageLimit.ts';
 
@@ -25,6 +26,7 @@ interface Live {
   agentId: string;
   proc: pty.IPty;
   sessionRowId: string;
+  transcriptPath?: string;
   claudeSessionId: string;
   worktreePath: string;
   branch: string;
@@ -610,7 +612,19 @@ export class AgentManager {
 
   recordTranscript(agentId: string, transcriptPath: string) {
     const l = this.live.get(agentId);
-    if (l) this.db.setTranscriptPath(l.sessionRowId, transcriptPath);
+    if (l) {
+      this.db.setTranscriptPath(l.sessionRowId, transcriptPath);
+      l.transcriptPath = transcriptPath;
+    }
+  }
+
+  /** Re-reads the session's transcript and stores its token totals (called when a turn ends). */
+  recordUsage(agentId: string, transcriptPath?: string) {
+    const l = this.live.get(agentId);
+    const path = transcriptPath ?? l?.transcriptPath;
+    if (!l || !path) return;
+    const u = usageFromFile(path);
+    if (u) this.db.setSessionUsage(l.sessionRowId, u);
   }
 
   /**
