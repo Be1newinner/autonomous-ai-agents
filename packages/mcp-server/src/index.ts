@@ -35,7 +35,28 @@ async function run(tool: string, args: unknown, timeoutMs?: number) {
   }
 }
 
+// ---- What this agent may do (role, Jira, who it asks) ------------------------------
+
+interface Manifest {
+  handle: string;
+  isLead: boolean;
+  jira: boolean;
+  ownJira: boolean;
+  /** Set when this agent must ask the Project Manager instead of the human. */
+  pm?: string | null;
+}
+
+let manifest: Manifest | null = null;
+for (let i = 0; i < 3 && !manifest; i++) {
+  try {
+    manifest = await hubRequest<Manifest>('GET', '/internal/manifest', { headers: { 'x-crew-agent-token': token }, timeoutMs: 3000 });
+  } catch {
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}
+
 const server = new McpServer({ name: 'crew', version: '0.1.0' });
+const pm = manifest?.pm ?? null;
 
 server.registerTool(
   'list_agents',
@@ -49,7 +70,9 @@ server.registerTool(
 server.registerTool(
   'send_message',
   {
-    description: 'Message a teammate without waiting (use `ask` if you need the answer). to="human" reaches the person running Crew.',
+    description: pm
+      ? `Message a teammate without waiting (use \`ask\` if you need the answer). Questions for the human go to the Project Manager (@${pm}).`
+      : 'Message a teammate without waiting (use `ask` if you need the answer). to="human" reaches the person running Crew.',
     inputSchema: {
       to: z.string().describe('Teammate handle without the @, or "human"'),
       body: z.string().min(1).describe('Message text. Be specific and self-contained.'),
@@ -99,7 +122,7 @@ server.registerTool(
   'request_review',
   {
     description:
-      'Ask the human for a decision you need to continue (design choice, unclear requirement, risky change). Give 2–6 options with pros/cons and your suggestion. ' +
+      `Ask ${pm ? `the Project Manager (@${pm})` : 'the human'} for a decision you need to continue (design choice, unclear requirement, risky change). Give 2–6 options with pros/cons and your suggestion. ` +
       'The answer arrives later as a message; meanwhile do independent work or end your turn.',
     inputSchema: {
       title: z.string().min(3).describe('Short title, e.g. "Store sessions in Redis or Postgres?"'),
@@ -125,7 +148,9 @@ server.registerTool(
 server.registerTool(
   'notify_human',
   {
-    description: 'Notify the human: missing access, or you are stuck.',
+    description: pm
+      ? `Tell the Project Manager (@${pm}) something the human may need to know (missing access, you are stuck). In this project only @${pm} contacts the human.`
+      : 'Notify the human: missing access, or you are stuck.',
     inputSchema: {
       body: z.string().min(1),
       urgency: z.enum(['low', 'normal', 'high']).optional(),
@@ -133,24 +158,6 @@ server.registerTool(
   },
   async (args) => run('notify_human', args),
 );
-
-// ---- Jira tools, offered according to this agent's role --------------------------
-
-interface Manifest {
-  handle: string;
-  isLead: boolean;
-  jira: boolean;
-  ownJira: boolean;
-}
-
-let manifest: Manifest | null = null;
-for (let i = 0; i < 3 && !manifest; i++) {
-  try {
-    manifest = await hubRequest<Manifest>('GET', '/internal/manifest', { headers: { 'x-crew-agent-token': token }, timeoutMs: 3000 });
-  } catch {
-    await new Promise((r) => setTimeout(r, 500));
-  }
-}
 
 if (manifest?.jira) {
   const key = z.string().describe('Issue key, e.g. SHOP-12');

@@ -52,6 +52,11 @@ export interface ProjectSettings {
   requireAcceptance: boolean;
   /** merge_task first has a cheap model check the diff against the task's acceptance criteria. */
   reviewBeforeMerge: boolean;
+  /**
+   * Developers bring their questions to the Project Manager, never to the human directly. Only the
+   * PM asks the human (and decides what's worth asking). A developer left waiting gets another task.
+   */
+  questionsViaPm: boolean;
 }
 
 export interface Project {

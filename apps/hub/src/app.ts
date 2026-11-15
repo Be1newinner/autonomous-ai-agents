@@ -18,6 +18,7 @@ import { ProjectConfigService } from './projectConfig.ts';
 import { openSecretStore, type SecretStore } from './secrets.ts';
 import { ReviewService } from './reviews.ts';
 import { mergeTools } from './merge.ts';
+import { PmQuestions } from './pmQuestions.ts';
 import { z } from 'zod';
 
 export interface Hub {
@@ -30,6 +31,7 @@ export interface Hub {
   jira: JiraService;
   config: ProjectConfigService;
   reviews: ReviewService;
+  pmQuestions: PmQuestions;
   close(): Promise<void>;
 }
 
@@ -74,7 +76,9 @@ export function createHub(cfg: HubConfig, dbFile: string, opts: HubOptions = {})
   const config = new ProjectConfigService(db, (projectId) => {
     for (const a of db.listAgents(projectId)) agents.publish(a.id);
   });
+  const pmQuestions = new PmQuestions(db, agents, messaging);
   if (opts.background !== false) {
+    pmQuestions.start();
     for (const p of db.listProjects()) {
       try {
         config.load(p.id);
@@ -115,6 +119,9 @@ export function createHub(cfg: HubConfig, dbFile: string, opts: HubOptions = {})
           suggestion: z.string().min(3).max(8000),
         })
         .parse(body);
+      // Developers bring decisions to the Project Manager; only the PM asks the human.
+      const pm = pmQuestions.pmFor(a);
+      if (pm) return pmQuestions.decision(a, pm, b);
       const r = reviews.create(a, b);
       agents.setStatus(a.id, 'waiting-on-human', `review #${r.seq}: ${r.title}`.slice(0, 140));
       // Don't let a blocked developer sit idle: the PM is told, and the developer is told to ask for other work.
@@ -144,7 +151,7 @@ export function createHub(cfg: HubConfig, dbFile: string, opts: HubOptions = {})
       );
     },
   };
-  app.use('/internal', rejectBrowsers, internalRouter(db, agents, messaging, { ...ops.tools, ...reviewTool, ...mergeTools(db, agents, messaging, cfg) }, reviews));
+  app.use('/internal', rejectBrowsers, internalRouter(db, agents, messaging, { ...ops.tools, ...reviewTool, ...mergeTools(db, agents, messaging, cfg) }, reviews, pmQuestions));
   app.use('/api', cors(cfg), requireUserToken(cfg), apiRouter(db, agents, messaging, { jira, jiraOps: ops, config, skillsFor, reviews }));
   app.use((_req, res) => res.status(404).json({ error: 'Not found' }));
 
@@ -163,7 +170,9 @@ export function createHub(cfg: HubConfig, dbFile: string, opts: HubOptions = {})
     jira,
     config,
     reviews,
+    pmQuestions,
     async close() {
+      pmQuestions.stop();
       reviews.stopAll();
       messaging.stop();
       jira.stop();

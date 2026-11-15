@@ -18,7 +18,13 @@ export interface HistoryItem {
   endedAt: string | null;
   live: boolean;
   hasLog: boolean;
+  /** Claude's transcript exists, so the conversation can be shown. */
+  hasChat: boolean;
+  /** The task is closed in Jira or was merged by the Project Manager. */
+  done: boolean;
 }
+
+export const canOpen = (i: HistoryItem) => i.hasLog || i.hasChat || i.live;
 
 export const when = (iso: string) => new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
@@ -26,27 +32,17 @@ export const when = (iso: string) => new Date(iso).toLocaleString(undefined, { m
 export function HistoryDialog({ agent, onClose }: { agent: AgentView; onClose: () => void }) {
   const [items, setItems] = useState<HistoryItem[] | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
-  const [log, setLog] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     api<HistoryItem[]>('GET', `/agents/${agent.id}/history`).then(
       (l) => {
         setItems(l);
-        setSelected(l.find((i) => i.hasLog || i.live)?.id ?? null);
+        setSelected(l.find(canOpen)?.id ?? null);
       },
       (e: Error) => setError(e.message),
     );
   }, [agent.id]);
-
-  useEffect(() => {
-    if (!selected) return setLog(null);
-    setLog(null);
-    api<{ data: string }>('GET', `/sessions/${selected}/log`).then(
-      (r) => setLog(r.data),
-      () => setLog(''),
-    );
-  }, [selected]);
 
   // Group sessions by task, newest task first.
   const groups = useMemo(() => {
@@ -77,7 +73,7 @@ export function HistoryDialog({ agent, onClose }: { agent: AgentView; onClose: (
                   {list.map((i) => (
                     <button
                       key={i.id}
-                      disabled={!i.hasLog && !i.live}
+                      disabled={!canOpen(i)}
                       onClick={() => setSelected(i.id)}
                       className={`block w-full rounded-md border px-2 py-1 text-left text-[11px] disabled:opacity-40 ${
                         selected === i.id ? 'border-violet-500 bg-violet-500/10' : 'border-line hover:border-violet-500/60'
@@ -85,19 +81,133 @@ export function HistoryDialog({ agent, onClose }: { agent: AgentView; onClose: (
                     >
                       <div>{when(i.startedAt)}{i.live ? ' · running now' : i.endedAt ? ` → ${when(i.endedAt)}` : ''}</div>
                       <div className="truncate font-mono text-emerald-300/80">⎇ {i.branch}</div>
-                      {!i.hasLog && !i.live && <div className="text-muted">no saved output</div>}
+                      {!canOpen(i) && <div className="text-muted">no saved output</div>}
                     </button>
                   ))}
                 </div>
               </div>
             ))}
           </div>
-          <div className="min-w-0 flex-1 overflow-hidden rounded-md border border-line bg-[#0b0d12]">
-            {selected && log === null ? <p className="p-3 text-xs text-muted">Loading…</p> : <ReadOnlyTerminal data={log ?? ''} />}
-          </div>
+          <SessionViewer item={items.find((i) => i.id === selected) ?? null} />
         </div>
       )}
     </Modal>
+  );
+}
+
+interface ChatEntry {
+  role: 'user' | 'assistant' | 'tool';
+  text: string;
+  at: string | null;
+}
+
+/**
+ * One session: its conversation (from Claude's transcript) or a replay of its terminal.
+ * The conversation is the default; a full-screen TUI's terminal replay often keeps only the last screen.
+ */
+export function SessionViewer({ item }: { item: HistoryItem | null }) {
+  const [mode, setMode] = useState<'chat' | 'terminal'>('chat');
+  const [chat, setChat] = useState<ChatEntry[] | null>(null);
+  const [log, setLog] = useState<string | null>(null);
+  const [toolsShown, setToolsShown] = useState(false);
+  const id = item?.id ?? null;
+  const effective = mode === 'chat' && item && !item.hasChat ? 'terminal' : mode;
+
+  useEffect(() => {
+    setChat(null);
+    setLog(null);
+  }, [id]);
+
+  useEffect(() => {
+    if (!id) return;
+    if (effective === 'chat' && chat === null) {
+      api<{ entries: ChatEntry[] }>('GET', `/sessions/${id}/chat`).then(
+        (r) => setChat(r.entries),
+        () => setChat([]),
+      );
+    }
+    if (effective === 'terminal' && log === null) {
+      api<{ data: string }>('GET', `/sessions/${id}/log`).then(
+        (r) => setLog(r.data),
+        () => setLog(''),
+      );
+    }
+  }, [id, effective, chat, log]);
+
+  const tab = (m: 'chat' | 'terminal', label: string, disabled: boolean) => (
+    <button
+      onClick={() => setMode(m)}
+      disabled={disabled}
+      className={`rounded px-2 py-0.5 text-[11px] disabled:opacity-40 ${effective === m ? 'bg-violet-500/20 text-fg' : 'text-muted hover:text-fg'}`}
+    >
+      {label}
+    </button>
+  );
+  const shown = (chat ?? []).filter((e) => toolsShown || e.role !== 'tool');
+
+  return (
+    <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-md border border-line bg-[#0b0d12]">
+      {item && (
+        <div className="flex shrink-0 items-center gap-1 border-b border-line px-2 py-1">
+          {tab('chat', 'Chat', !item.hasChat)}
+          {tab('terminal', 'Terminal', !item.hasLog && !item.live)}
+          {effective === 'chat' && (
+            <label className="ml-auto flex items-center gap-1.5 text-[11px] text-muted">
+              <input type="checkbox" checked={toolsShown} onChange={(e) => setToolsShown(e.target.checked)} />
+              Show tool calls
+            </label>
+          )}
+        </div>
+      )}
+      <div className="min-h-0 flex-1">
+        {!item ? (
+          <p className="p-3 text-xs text-muted">Pick a session on the left to see its conversation.</p>
+        ) : effective === 'chat' ? (
+          chat === null ? (
+            <p className="p-3 text-xs text-muted">Loading…</p>
+          ) : shown.length === 0 ? (
+            <p className="p-3 text-xs text-muted">{chat.length ? 'Only tool calls in this session. Tick "Show tool calls".' : 'No conversation saved for this session.'}</p>
+          ) : (
+            <ChatLog entries={shown} />
+          )
+        ) : log === null ? (
+          <p className="p-3 text-xs text-muted">Loading…</p>
+        ) : (
+          <ReadOnlyTerminal data={log} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ChatLog({ entries }: { entries: ChatEntry[] }) {
+  const end = useRef<HTMLDivElement>(null);
+  useEffect(() => end.current?.scrollIntoView({ block: 'end' }), [entries]);
+  return (
+    <div className="h-full space-y-2 overflow-y-auto p-3 text-xs">
+      {entries.map((e, i) =>
+        e.role === 'tool' ? (
+          <div key={i} className="truncate font-mono text-[11px] text-muted" title={e.text}>
+            {e.text}
+          </div>
+        ) : (
+          <div key={i} className={`flex ${e.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+            <div
+              className={`max-w-[85%] whitespace-pre-wrap break-words rounded-lg px-3 py-2 ${
+                e.role === 'user' ? 'bg-emerald-600/20 text-fg' : 'border border-line bg-panel text-fg'
+              }`}
+            >
+              <div className="mb-0.5 text-[10px] text-muted">
+                {e.role === 'user' ? 'Prompt' : 'Agent'}
+                {e.at ? ` · ${when(e.at)}` : ''}
+              </div>
+              {e.text}
+            </div>
+          </div>
+        ),
+      )}
+      <div ref={end} />
+    </div>
   );
 }
 

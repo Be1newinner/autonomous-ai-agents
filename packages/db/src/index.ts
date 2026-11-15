@@ -30,6 +30,7 @@ export const DEFAULT_PROJECT_SETTINGS: ProjectSettings = {
   verifyCommands: [],
   requireAcceptance: true,
   reviewBeforeMerge: true,
+  questionsViaPm: true,
 };
 
 function parseSettings(raw: unknown): ProjectSettings {
@@ -546,6 +547,28 @@ export class CrewDb {
     return r ? toMessage(r) : null;
   }
 
+  /**
+   * Questions (`ask`) sent to `to` between `after` and `before` that are still unanswered: no reply
+   * to them, and no later message to the asker from `to` or from the human.
+   */
+  unansweredAsks(projectId: string, to: string, after: string, before: string): Message[] {
+    return (
+      this.sql
+        .prepare(
+          `SELECT * FROM messages m
+           WHERE m.project_id = ? AND m.to_handle = ? AND m.kind = 'ask' AND m.created_at > ? AND m.created_at <= ?
+             AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.reply_to = m.id)
+             AND NOT EXISTS (
+               SELECT 1 FROM messages r
+               WHERE r.project_id = m.project_id AND r.to_handle = m.from_handle
+                 AND r.from_handle IN (m.to_handle, 'human') AND r.created_at > m.created_at
+             )
+           ORDER BY m.created_at`,
+        )
+        .all(projectId, to, after, before) as Row[]
+    ).map(toMessage);
+  }
+
   // ---- tasks (Jira cache) ----------------------------------------------------
 
   /**
@@ -699,6 +722,19 @@ export class CrewDb {
       .run(actor, action, target ?? null, payload === undefined ? null : JSON.stringify(payload), now());
   }
 
+  /** `${agentId}\0${taskKey}` for every task the Project Manager merged (or found already merged). */
+  mergedTasks(): Set<string> {
+    const rows = this.sql.prepare("SELECT target, payload FROM audit_log WHERE action = 'task.merge'").all() as Row[];
+    const done = new Set<string>();
+    for (const r of rows) {
+      try {
+        const p = JSON.parse(String(r.payload ?? '{}')) as { task?: string; status?: string };
+        if (p.task && p.status !== 'conflict') done.add(`${r.target}\0${p.task}`);
+      } catch {}
+    }
+    return done;
+  }
+
   recentAudit(limit = 100) {
     return this.sql.prepare('SELECT * FROM audit_log ORDER BY id DESC LIMIT ?').all(limit);
   }
@@ -714,6 +750,8 @@ export interface SessionRecord {
   endedAt: string | null;
   exitCode: number | null;
   logPath: string | null;
+  /** Claude Code's transcript (JSONL) of this session, once its SessionStart hook reported it. */
+  transcriptPath: string | null;
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
@@ -732,6 +770,7 @@ function toSessionRecord(r: Row): SessionRecord {
     endedAt: r.ended_at == null ? null : String(r.ended_at),
     exitCode: r.exit_code == null ? null : Number(r.exit_code),
     logPath: r.log_path == null ? null : String(r.log_path),
+    transcriptPath: r.transcript_path == null ? null : String(r.transcript_path),
     inputTokens: Number(r.input_tokens ?? 0),
     outputTokens: Number(r.output_tokens ?? 0),
     cacheReadTokens: Number(r.cache_read_tokens ?? 0),

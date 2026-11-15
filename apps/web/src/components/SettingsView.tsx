@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '@/lib/hub';
 import { bridge } from '@/lib/bridge';
-import { MODELS, PERMISSION_MODES, type ProjectFull } from '@/lib/options';
+import { MODELS, PERMISSION_MODES, PM_ANSWER_WAIT_MIN, type ProjectFull } from '@/lib/options';
 import { Button, ErrorText, Field, inputCls } from './ui';
 import { AgentAccountsCard } from './AgentAccountsCard';
 import type { AgentView } from '@crew/shared/types';
@@ -102,6 +102,9 @@ function GeneralCard({ project, onChanged }: { project: ProjectFull; onChanged: 
   const [defaultModel, setDefaultModel] = useState(s.defaultModel ?? '');
   const [defaultSubagentModel, setDefaultSubagentModel] = useState(s.defaultSubagentModel ?? '');
   const [defaultPermissionMode, setDefaultPermissionMode] = useState<string>(s.defaultPermissionMode);
+  const [applyToAgents, setApplyToAgents] = useState(false);
+  const [restartNote, setRestartNote] = useState(false);
+  const agentsOnOtherModes = project.agents.filter((a) => a.permissionMode !== defaultPermissionMode).length;
   const [autoStartLead, setAutoStartLead] = useState(s.autoStartLead);
   const [autoPickTasks, setAutoPickTasks] = useState(s.autoPickTasks);
   const [copy, setCopy] = useState(s.worktreeCopy.join('\n'));
@@ -109,6 +112,7 @@ function GeneralCard({ project, onChanged }: { project: ProjectFull; onChanged: 
   const [verify, setVerify] = useState((s.verifyCommands ?? []).join('\n'));
   const [requireAcceptance, setRequireAcceptance] = useState(s.requireAcceptance ?? true);
   const [reviewBeforeMerge, setReviewBeforeMerge] = useState(s.reviewBeforeMerge ?? true);
+  const [questionsViaPm, setQuestionsViaPm] = useState(s.questionsViaPm ?? true);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [branches, setBranches] = useState<{ branches: string[]; suggested: string | null } | null>(null);
@@ -122,8 +126,10 @@ function GeneralCard({ project, onChanged }: { project: ProjectFull; onChanged: 
     e.preventDefault();
     setError(null);
     setSaved(false);
+    setRestartNote(false);
     try {
-      await api('PATCH', `/projects/${project.id}`, {
+      const res = await api<{ restartRequired?: boolean }>('PATCH', `/projects/${project.id}`, {
+        applyPermissionModeToAgents: applyToAgents,
         name: name.trim(),
         baseBranch: baseBranch.trim(),
         settings: {
@@ -138,9 +144,12 @@ function GeneralCard({ project, onChanged }: { project: ProjectFull; onChanged: 
           verifyCommands: lines(verify),
           requireAcceptance,
           reviewBeforeMerge,
+          questionsViaPm,
         },
       });
       setSaved(true);
+      setRestartNote(Boolean(res.restartRequired));
+      setApplyToAgents(false);
       onChanged();
     } catch (err) {
       setError((err as Error).message);
@@ -214,6 +223,13 @@ function GeneralCard({ project, onChanged }: { project: ProjectFull; onChanged: 
             </select>
           </Field>
         </div>
+        {agentsOnOtherModes > 0 && (
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={applyToAgents} onChange={(e) => setApplyToAgents(e.target.checked)} />
+            Also switch the {agentsOnOtherModes} existing agent{agentsOnOtherModes === 1 ? '' : 's'} on another permission mode to this one
+          </label>
+        )}
+        {restartNote && <p className="text-xs text-amber-300">Saved. Restart the running agents for the new permissions to take effect.</p>}
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={autoStartLead} onChange={(e) => setAutoStartLead(e.target.checked)} />
           Start the Project Manager (main CLI) as soon as this project is opened
@@ -243,6 +259,15 @@ function GeneralCard({ project, onChanged }: { project: ProjectFull; onChanged: 
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={reviewBeforeMerge} onChange={(e) => setReviewBeforeMerge(e.target.checked)} />
           A cheap model checks the diff against the acceptance criteria before the Project Manager merges
+        </label>
+        <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" className="mt-1" checked={questionsViaPm} onChange={(e) => setQuestionsViaPm(e.target.checked)} />
+          <span>
+            Developers ask the Project Manager, not you
+            <span className="block text-xs text-muted">
+              Only the Project Manager brings questions to you. A developer left waiting {PM_ANSWER_WAIT_MIN} minutes for an answer gets another task from the Project Manager.
+            </span>
+          </span>
         </label>
         <ErrorText>{error}</ErrorText>
         <div className="flex items-center justify-end gap-2">

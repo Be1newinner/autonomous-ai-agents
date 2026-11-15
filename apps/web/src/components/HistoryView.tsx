@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { AgentView } from '@crew/shared/types';
 import { api } from '@/lib/hub';
-import { ReadOnlyTerminal, when, type HistoryItem } from './HistoryDialog';
+import { SessionViewer, canOpen, when, type HistoryItem } from './HistoryDialog';
 import { Button, ErrorText } from './ui';
 
 /** Central history: every session of every agent in the project, task by task, with a replay of its terminal. */
@@ -12,7 +12,7 @@ export function HistoryView({ projectId, agents }: { projectId: string; agents: 
   const [who, setWho] = useState<string>('all');
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
-  const [log, setLog] = useState<string | null>(null);
+  const [state, setState] = useState<'all' | 'pending' | 'done'>('all');
 
   const load = () =>
     api<HistoryItem[]>('GET', `/projects/${projectId}/history`).then(
@@ -29,24 +29,16 @@ export function HistoryView({ projectId, agents }: { projectId: string; agents: 
     void load();
   }, [projectId]);
 
-  useEffect(() => {
-    if (!selected) return setLog(null);
-    setLog(null);
-    api<{ data: string }>('GET', `/sessions/${selected}/log`).then(
-      (r) => setLog(r.data),
-      () => setLog(''),
-    );
-  }, [selected]);
-
   const q = query.trim().toLowerCase();
   const shown = useMemo(
     () =>
       (items ?? []).filter(
         (i) =>
           (who === 'all' || i.agentId === who) &&
+          (state === 'all' || (state === 'done') === i.done) &&
           (!q || `${i.taskKey ?? ''} ${i.taskSummary ?? ''} ${i.branch} ${i.handle}`.toLowerCase().includes(q)),
       ),
-    [items, who, q],
+    [items, who, q, state],
   );
 
   // Group by developer + task, newest first.
@@ -59,6 +51,8 @@ export function HistoryView({ projectId, agents }: { projectId: string; agents: 
     return [...m.values()];
   }, [shown]);
 
+  // Counted per task (developer + task), like the list on the left.
+  const taskCount = (pred: (i: HistoryItem) => boolean) => new Set((items ?? []).filter(pred).map((i) => `${i.agentId}\0${i.taskKey ?? ''}`)).size;
   const countFor = (id: string) => (items ?? []).filter((i) => id === 'all' || i.agentId === id).length;
   const chip = (active: boolean, label: string, n: number, onClick: () => void, color?: string) => (
     <button
@@ -73,6 +67,26 @@ export function HistoryView({ projectId, agents }: { projectId: string; agents: 
 
   return (
     <div className="flex min-h-0 flex-1 flex-col p-3">
+      <div className="mb-2 flex items-center gap-1 border-b border-line" role="tablist">
+        {(
+          [
+            ['all', 'All', () => true],
+            ['pending', 'Pending', (i: HistoryItem) => !i.done],
+            ['done', 'Done', (i: HistoryItem) => i.done],
+          ] as const
+        ).map(([key, label, pred]) => (
+          <button
+            key={key}
+            role="tab"
+            aria-selected={state === key}
+            onClick={() => setState(key)}
+            className={`-mb-px border-b-2 px-3 py-1.5 text-xs ${state === key ? 'border-violet-500 text-fg' : 'border-transparent text-muted hover:text-fg'}`}
+          >
+            {label} <span className="opacity-70">{taskCount(pred)}</span>
+          </button>
+        ))}
+        <span className="ml-auto pb-1 text-[11px] text-muted">Done = closed in Jira or merged by the Project Manager</span>
+      </div>
       <div className="mb-2 flex flex-wrap items-center gap-1.5">
         {chip(who === 'all', 'Everyone', countFor('all'), () => setWho('all'))}
         {agents.map((a) => chip(who === a.id, a.isLead ? 'Project Manager' : `@${a.handle}`, countFor(a.id), () => setWho(a.id), a.color))}
@@ -88,7 +102,7 @@ export function HistoryView({ projectId, agents }: { projectId: string; agents: 
       </div>
       <ErrorText>{error}</ErrorText>
       {!items && !error && <p className="text-sm text-muted">Loading…</p>}
-      {items && items.length === 0 && <p className="text-sm text-muted">No history yet. Every task an agent works on is recorded here, with its terminal output.</p>}
+      {items && items.length === 0 && <p className="text-sm text-muted">No history yet. Every task an agent works on is recorded here, with its conversation and terminal output.</p>}
       {items && items.length > 0 && (
         <div className="flex min-h-0 flex-1 gap-3">
           <div className="w-80 shrink-0 space-y-3 overflow-y-auto pr-1">
@@ -102,14 +116,16 @@ export function HistoryView({ projectId, agents }: { projectId: string; agents: 
                       {h.isLead ? 'PM' : `@${h.handle}`}
                     </span>
                     <span className="font-mono">{h.taskKey ?? 'no task'}</span>
-                    {h.taskStatus && <span className="ml-auto rounded bg-white/10 px-1 text-[10px]">{h.taskStatus}</span>}
+                    <span className={`ml-auto rounded px-1 text-[10px] ${h.done ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/15 text-amber-200'}`}>
+                      {h.taskStatus ?? (h.done ? 'Done' : 'Pending')}
+                    </span>
                   </div>
                   {h.taskSummary && <p className="truncate text-[11px] text-muted" title={h.taskSummary}>{h.taskSummary}</p>}
                   <div className="mt-1 space-y-1">
                     {list.map((i) => (
                       <button
                         key={i.id}
-                        disabled={!i.hasLog && !i.live}
+                        disabled={!canOpen(i)}
                         onClick={() => setSelected(i.id)}
                         className={`block w-full rounded border px-2 py-1 text-left text-[11px] disabled:opacity-40 ${
                           selected === i.id ? 'border-violet-500 bg-violet-500/10' : 'border-line hover:border-violet-500/60'
@@ -120,7 +136,7 @@ export function HistoryView({ projectId, agents }: { projectId: string; agents: 
                           {i.live ? ' · running now' : i.endedAt ? ` → ${when(i.endedAt)}` : ''}
                         </div>
                         <div className="truncate font-mono text-emerald-300/80">⎇ {i.branch}</div>
-                        {!i.hasLog && !i.live && <div className="text-muted">no saved output</div>}
+                        {!canOpen(i) && <div className="text-muted">no saved output</div>}
                       </button>
                     ))}
                   </div>
@@ -128,15 +144,7 @@ export function HistoryView({ projectId, agents }: { projectId: string; agents: 
               );
             })}
           </div>
-          <div className="min-w-0 flex-1 overflow-hidden rounded-md border border-line bg-[#0b0d12]">
-            {!selected ? (
-              <p className="p-3 text-xs text-muted">Pick a session on the left to replay its terminal.</p>
-            ) : log === null ? (
-              <p className="p-3 text-xs text-muted">Loading…</p>
-            ) : (
-              <ReadOnlyTerminal data={log} />
-            )}
-          </div>
+          <SessionViewer item={items.find((i) => i.id === selected) ?? null} />
         </div>
       )}
     </div>

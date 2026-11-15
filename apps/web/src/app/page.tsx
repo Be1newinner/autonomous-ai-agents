@@ -183,7 +183,8 @@ export default function Home() {
   const openReviews = reviews.filter((r) => r.status === 'open').length;
   const unreadForYou = messages.filter((m) => m.to === 'human' && !m.readAt).length;
   const openTasks = tasks.tasks.filter((t) => t.statusCategory !== 'done').length;
-  const showList = view === 'agents' && Boolean(project);
+  const listAvailable = view === 'agents' && Boolean(project);
+  const showList = listAvailable && !lay.layout.sidebarHidden;
   const screenAgents = onScreen.map((id) => agents.find((a) => a.id === id)!).filter(Boolean);
 
   return (
@@ -204,7 +205,7 @@ export default function Home() {
 
       {showList && (
         <>
-          <AgentList agents={agents} selectedIds={onScreen} onSelect={pickAgents} onAdd={() => setNewAgent(true)} />
+          <AgentList agents={agents} selectedIds={onScreen} onSelect={pickAgents} onAdd={() => setNewAgent(true)} onHide={lay.toggleSidebar} />
           <ResizeHandle onMouseDown={listDrag.start} active={listDrag.dragging} title="Drag to resize the agent list" />
         </>
       )}
@@ -213,6 +214,11 @@ export default function Home() {
         <div className="drag flex h-11 shrink-0 items-center gap-3 border-b border-line px-3">
           {project ? (
             <>
+              {listAvailable && lay.layout.sidebarHidden && (
+                <Button variant="ghost" className="no-drag shrink-0 px-2" onClick={lay.toggleSidebar} title="Show the agent list" aria-label="Show the agent list">
+                  » Agents
+                </Button>
+              )}
               <div className="min-w-0">
                 <div className="truncate text-sm font-semibold">
                   {project.name} <span className="font-normal text-muted">· {VIEW_TITLE[view]}</span>

@@ -24,6 +24,9 @@ export const MODELS = [
   { value: 'fable', label: 'Fable' },
 ];
 
+/** How long a developer waits for the Project Manager's answer before the PM is told to give it other work (Hub: CREW_PM_ANSWER_WAIT_MS). */
+export const PM_ANSWER_WAIT_MIN = 15;
+
 export const PERMISSION_MODES = [
   { value: 'manual', label: 'Ask before edits and commands (safest)' },
   { value: 'acceptEdits', label: 'Auto-accept file edits' },

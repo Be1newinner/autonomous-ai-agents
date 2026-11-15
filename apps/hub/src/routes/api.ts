@@ -1,5 +1,6 @@
 // REST API for the Crew UI (Electron + Next.js) and the `crew` CLI.
 import { basename } from 'node:path';
+import { chatFromTranscriptFile } from '../transcript.ts';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { DEFAULT_PROJECT_SETTINGS, type CrewDb } from '@crew/db';
@@ -96,8 +97,11 @@ const projectPatchSchema = z.object({
       verifyCommands: z.array(z.string().max(1000)).max(10).optional(),
       requireAcceptance: z.boolean().optional(),
       reviewBeforeMerge: z.boolean().optional(),
+      questionsViaPm: z.boolean().optional(),
     })
     .optional(),
+  /** Also switch every existing agent to `settings.defaultPermissionMode`. */
+  applyPermissionModeToAgents: z.boolean().optional(),
 });
 
 export function apiRouter(db: CrewDb, agents: AgentManager, messaging: Messaging, svc: ApiServices): Router {
@@ -336,10 +340,21 @@ export function apiRouter(db: CrewDb, agents: AgentManager, messaging: Messaging
       }
       b.settings.rootBranch = root;
     }
-    const updated = db.updateProject(p.id, b)!;
+    const { applyPermissionModeToAgents, ...patch } = b;
+    const updated = db.updateProject(p.id, patch)!;
     db.audit(HUMAN, 'project.update', p.id, b);
+    let restartRequired = false;
+    if (applyPermissionModeToAgents) {
+      const mode = updated.settings.defaultPermissionMode;
+      for (const a of db.listAgents(p.id)) {
+        if (a.permissionMode === mode) continue;
+        db.updateAgent(a.id, { permissionMode: mode });
+        agents.publish(a.id);
+        restartRequired ||= agents.isRunning(a.id);
+      }
+    }
     config.scheduleWrite(p.id);
-    res.json(withMeta(updated));
+    res.json({ ...withMeta(updated), restartRequired });
   });
 
   /** Re-read crew.json from the repo (it's also watched for changes). */
@@ -529,6 +544,7 @@ export function apiRouter(db: CrewDb, agents: AgentManager, messaging: Messaging
   /** Session records as the History views show them: with the task's Jira summary/status and whether output was saved. */
   const historyItems = (projectId: string, sessions: ReturnType<typeof db.listSessions>) => {
     const tasks = new Map(db.listTasks(projectId).map((t) => [t.key, t]));
+    const merged = db.mergedTasks();
     return sessions.map((s) => {
       const t = s.taskKey ? tasks.get(s.taskKey) : undefined;
       const ag = db.getAgent(s.agentId);
@@ -541,11 +557,14 @@ export function apiRouter(db: CrewDb, agents: AgentManager, messaging: Messaging
         taskKey: s.taskKey,
         taskSummary: t?.summary ?? null,
         taskStatus: t?.status ?? null,
+        // Done: closed in Jira, or merged by the Project Manager.
+        done: Boolean(s.taskKey && (t?.statusCategory === 'done' || merged.has(`${s.agentId}\0${s.taskKey}`))),
         branch: s.branch,
         startedAt: s.startedAt,
         endedAt: s.endedAt,
         live: !s.endedAt && agents.isRunning(s.agentId),
         hasLog: Boolean(s.logPath && existsSync(s.logPath)),
+        hasChat: Boolean(s.transcriptPath && existsSync(s.transcriptPath)),
       };
     });
   };
@@ -589,6 +608,14 @@ export function apiRouter(db: CrewDb, agents: AgentManager, messaging: Messaging
       byAgent: [...byAgent].map(([handle, u]) => ({ handle, ...u })),
       byTask: [...byTask].map(([taskKey, u]) => ({ taskKey, ...u })),
     });
+  });
+
+  /** The conversation of one session (what was asked, what the agent said and did), from Claude's transcript. */
+  r.get('/sessions/:id/chat', (req, res) => {
+    const s = db.getSession(String(req.params.id));
+    if (!s) throw new HttpError(404, 'Session not found');
+    if (!s.transcriptPath || !existsSync(s.transcriptPath)) return res.json({ entries: [] });
+    res.json({ entries: chatFromTranscriptFile(s.transcriptPath, { from: s.startedAt, to: s.endedAt }) });
   });
 
   /** The saved terminal output of one past session (raw, for a terminal to replay). */

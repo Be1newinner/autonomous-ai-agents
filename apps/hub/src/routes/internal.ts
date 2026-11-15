@@ -9,10 +9,11 @@ import { formatForAgent, isInterrupting, HUMAN, type Messaging } from '../messag
 import { JiraError } from '@crew/jira';
 import type { ReviewService } from '../reviews.ts';
 import { questionFromTranscriptFile } from '../terminalQuestion.ts';
+import type { PmQuestions } from '../pmQuestions.ts';
 
 type ToolFn = (a: Agent, body: unknown) => Promise<string> | string;
 
-export function internalRouter(db: CrewDb, agents: AgentManager, messaging: Messaging, extraTools: Record<string, ToolFn> = {}, reviews?: ReviewService): Router {
+export function internalRouter(db: CrewDb, agents: AgentManager, messaging: Messaging, extraTools: Record<string, ToolFn> = {}, reviews?: ReviewService, pmQuestions?: PmQuestions): Router {
   const r = Router();
 
   r.use((req: Request, res: Response, next: NextFunction) => {
@@ -26,7 +27,8 @@ export function internalRouter(db: CrewDb, agents: AgentManager, messaging: Mess
   r.get('/manifest', (_req, res) => {
     const a = res.locals.agent as Agent;
     const p = db.getProject(a.projectId)!;
-    res.json({ handle: a.handle, isLead: a.isLead, jira: Boolean(p.jira), ownJira: Boolean(a.jira) });
+    const pm = pmQuestions?.pmFor(a);
+    res.json({ handle: a.handle, isLead: a.isLead, jira: Boolean(p.jira), ownJira: Boolean(a.jira), pm: pm?.handle ?? null });
   });
 
   // ---- MCP tools -------------------------------------------------------------
@@ -48,6 +50,8 @@ export function internalRouter(db: CrewDb, agents: AgentManager, messaging: Mess
 
     send_message: (a, body) => {
       const b = z.object({ to: z.string(), body: z.string().min(1), urgent: z.boolean().optional() }).parse(body);
+      const pm = b.to.replace(/^@/, '') === HUMAN ? pmQuestions?.pmFor(a) : null;
+      if (pm) return pmQuestions!.relay(a, pm, b.body);
       const m = messaging.send({ projectId: a.projectId, from: a.handle, to: b.to, body: b.body, urgent: b.urgent });
       return `Sent to ${m.to === HUMAN ? 'the human' : '@' + m.to} (id ${m.id}).`;
     },
@@ -87,6 +91,8 @@ export function internalRouter(db: CrewDb, agents: AgentManager, messaging: Mess
 
     notify_human: (a, body) => {
       const b = z.object({ body: z.string().min(1), urgency: z.enum(['low', 'normal', 'high']).optional() }).parse(body);
+      const pm = pmQuestions?.pmFor(a);
+      if (pm) return pmQuestions!.relay(a, pm, b.body);
       messaging.notifyHuman(a.projectId, b.body, a.handle, b.urgency === 'high');
       return 'The human has been notified in the Crew app.';
     },
@@ -128,6 +134,14 @@ export function internalRouter(db: CrewDb, agents: AgentManager, messaging: Mess
         break;
       }
       case 'PreToolUse': {
+        // Developers ask the Project Manager, not the human: refuse Claude's question prompt and say who to ask.
+        const pm = p.tool_name === 'AskUserQuestion' ? pmQuestions?.pmFor(a) : null;
+        if (pm) {
+          output = {
+            hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: pmQuestions!.terminalPromptRefusal(pm) },
+          };
+          break;
+        }
         // Claude's own question prompt (AskUserQuestion): mirror each question into Reviews.
         if (p.tool_name === 'AskUserQuestion' && reviews) {
           const qs = ((p.tool_input as { questions?: { question?: string; header?: string; options?: { label?: string; description?: string }[] }[] })?.questions ?? []);
@@ -172,8 +186,11 @@ export function internalRouter(db: CrewDb, agents: AgentManager, messaging: Mess
           agents.setStatus(a.id, 'idle', null);
           // Idle at its prompt: if its last message asks the human something, put it in Reviews.
           const path = typeof p.transcript_path === 'string' ? p.transcript_path : null;
-          const q = reviews && path ? questionFromTranscriptFile(path) : null;
-          if (q && reviews?.createFromTerminal(a, q)) agents.setStatus(a.id, 'waiting-on-human', 'asked you a question');
+          const q = path ? questionFromTranscriptFile(path) : null;
+          const pm = q ? pmQuestions?.pmFor(a) : null;
+          // A developer's question goes to the Project Manager instead of Reviews.
+          if (q && pm) pmQuestions!.forwardTerminalQuestion(a, pm, q);
+          else if (q && reviews?.createFromTerminal(a, q)) agents.setStatus(a.id, 'waiting-on-human', 'asked you a question');
         }
         break;
       }

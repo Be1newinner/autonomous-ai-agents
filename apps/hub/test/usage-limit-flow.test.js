@@ -104,6 +104,8 @@ test('a question asked in the terminal shows up in Reviews, and closes when answ
   execFileSync('git', ['init', '-q', '-b', 'main', repo]);
   execFileSync('git', ['-C', repo, '-c', 'user.email=t@e.st', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init']);
   const p = (await api('POST', '/projects', { repoPath: repo })).body;
+  // Developers asking the human directly (pm-questions.test.js covers routing through the PM).
+  await api('PATCH', `/projects/${p.id}`, { settings: { questionsViaPm: false } });
   const dev = (await api('POST', `/projects/${p.id}/agents`, { handle: 'asker', role: 'frontend' })).body;
   await api('POST', `/agents/${dev.id}/start`, {});
   const launch = await waitFor(() => {

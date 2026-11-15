@@ -170,8 +170,8 @@ test('crew.json, skills, models, Jira tools and task switching', async () => {
 
   // Manifests decide which tools each agent sees.
   const manifest = (t: string) => fetch(`${base}/internal/manifest`, { headers: { 'x-crew-agent-token': t } }).then((r) => r.json());
-  assert.deepEqual(await manifest(tA), { handle: 'atlas', isLead: true, jira: true, ownJira: false });
-  assert.deepEqual(await manifest(tN), { handle: 'nova', isLead: false, jira: true, ownJira: true });
+  assert.deepEqual(await manifest(tA), { handle: 'atlas', isLead: true, jira: true, ownJira: false, pm: null });
+  assert.deepEqual(await manifest(tN), { handle: 'nova', isLead: false, jira: true, ownJira: true, pm: 'atlas' }, 'nova asks the PM, not the human');
 
   // Lead browses and assigns.
   assert.match((await tool(tA, 'jira_backlog')).body.text, new RegExp(`${s1} \\[To Do\\] \\(High, Task\\) Login page \\(assignee: unassigned\\)`));

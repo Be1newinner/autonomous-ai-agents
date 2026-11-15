@@ -58,6 +58,8 @@ async function waitFor(fn, ms = 8000) {
 
 test('an agent requests a review; PM AI checks it; the answer reaches the developer', async () => {
   const p = (await api('POST', '/projects', { repoPath: repo })).body;
+  // Developers asking the human directly (pm-questions.test.js covers routing through the PM).
+  await api('PATCH', `/projects/${p.id}`, { settings: { questionsViaPm: false } });
   const pm = p.agents.find((a) => a.isLead);
   await api('PATCH', `/agents/${pm.id}`, { model: 'opus' });
   const nova = (await api('POST', `/projects/${p.id}/agents`, { handle: 'nova', role: 'frontend', baseBranch: 'main' })).body;

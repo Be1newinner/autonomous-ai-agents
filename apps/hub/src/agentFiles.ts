@@ -84,7 +84,7 @@ export function writeAgentFiles(
     : undefined;
   writeFileSync(
     settings,
-    JSON.stringify({ hooks, permissions: { allow, ask, deny }, ...(skillOverrides ? { skillOverrides } : {}) }, null, 2),
+    JSON.stringify({ hooks, permissions: { allow, ask, deny }, ...modeOptIn(agent.permissionMode), ...(skillOverrides ? { skillOverrides } : {}) }, null, 2),
   );
 
   const workerTpl = readFileSync(join(REPO_ROOT, 'personas/worker.md'), 'utf8');
@@ -100,7 +100,8 @@ export function writeAgentFiles(
     portBase: String(agent.portBase),
     portEnd: String(agent.portBase + 9),
     crewHome: home,
-    lead: leadTpl,
+    lead: leadTpl + (agent.isLead && project.settings.questionsViaPm ? PM_ANSWERS : ''),
+    questions: questionsSection(project, agent),
     skills: skillsSection(agent, allSkills),
     jira: jiraSection(project, agent),
     brief: (() => {
@@ -115,6 +116,40 @@ export function writeAgentFiles(
   writeFileSync(join(dir, 'system-prompt.md'), systemPrompt);
 
   return { dir, mcpConfig, settings, systemPrompt };
+}
+
+/**
+ * The human already chose this mode for the agent in Crew, so Claude Code's own one-time opt-in
+ * dialog for it is pre-accepted. Otherwise every agent with its own config folder (and every fresh
+ * one) stops at the dialog on launch.
+ */
+export function modeOptIn(mode: Agent['permissionMode']): Record<string, boolean> {
+  if (mode === 'auto') return { skipAutoPermissionPrompt: true };
+  if (mode === 'bypassPermissions') return { skipDangerousModePermissionPrompt: true };
+  return {};
+}
+
+const PM_ANSWERS = `
+- **You answer the developers' questions; they don't ask the human.** Their questions and decisions (\`request_review\`, \`notify_human\`, questions at their prompt) come to you as \`ask\` messages. Answer quickly with \`reply\`: decide yourself from the task, the code and what the human told you. Only when it truly needs the human (product direction, credentials, risky or irreversible changes) raise it with your own \`request_review\`, then \`reply\` to the developer with the decision.
+- **Never leave a developer waiting.** If you can't answer right away, give them another task that doesn't depend on the answer and doesn't overlap a teammate's files. Crew reminds you when a developer has waited too long.
+`;
+
+function questionsSection(project: Project, agent: Agent): string {
+  if (agent.isLead) {
+    return "- When you need the human's **decision**, use `request_review`: the question in detail, concrete options with pros and cons, and your suggestion. Use `notify_human` for everything else that needs the human.\n";
+  }
+  if (project.settings.questionsViaPm) {
+    return [
+      "- **You don't contact the human. Every question goes to the Project Manager.** For a quick answer, `ask` the Project Manager. For a decision (a design choice, an unclear requirement, a risky change), use `request_review` with the question in detail, concrete options with pros and cons, and your suggestion: it goes to the Project Manager, who decides or asks the human. `notify_human` and messages to \"human\" also go to the Project Manager. Don't use Claude's own question prompt, and don't end your turn with a question for the human.",
+      '- While you wait, continue with work that does not depend on the answer, or end your turn. If the Project Manager gives you another task first, commit your work in progress, start it, and return to the blocked task when the answer arrives.',
+      '',
+    ].join('\n');
+  }
+  return [
+    "- When you need the human's **decision** to continue (a design choice, an unclear requirement, a risky change), use `request_review`: describe the question in detail, give concrete options with pros and cons, and your suggestion. Then don't wait idle: `ask` the Project Manager whether there is another task you can do without that decision, and if they name one, start it. When the decision arrives, return to the blocked task. If there is nothing else, end your turn; the decision arrives as a message.",
+    "- Use `notify_human` for everything else that needs the human: missing access, or you've been stuck for a while.",
+    '',
+  ].join('\n');
 }
 
 function skillsSection(agent: Agent, all: SkillInfo[]): string {

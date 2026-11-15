@@ -12,11 +12,14 @@ export function AgentList({
   selectedIds,
   onSelect,
   onAdd,
+  onHide,
 }: {
   agents: AgentView[];
   selectedIds: string[];
   onSelect: (ids: string[]) => void;
   onAdd: () => void;
+  /** Collapse the list to give the terminals the full width. */
+  onHide: () => void;
 }) {
   const [multi, setMulti] = useState(false);
   const [onlyRunning, setOnlyRunning] = useState(false);
@@ -39,6 +42,9 @@ export function AgentList({
         </span>
         <Button variant="ghost" className="ml-auto px-2" onClick={onAdd} title="Add an agent">
           + New
+        </Button>
+        <Button variant="ghost" className="px-2" onClick={onHide} title="Hide the agent list" aria-label="Hide the agent list">
+          «
         </Button>
       </div>
 

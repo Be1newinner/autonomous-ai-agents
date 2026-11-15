@@ -134,6 +134,7 @@ test('full flow: project, agents, worktrees, hooks, messaging', async () => {
   assert.match(sysPrompt, /You are the Project Manager/);
   const settings = JSON.parse(readFileSync(launchN.args[launchN.args.indexOf('--settings') + 1], 'utf8'));
   assert.ok(settings.hooks.Stop && settings.hooks.PostToolUse);
+  assert.equal(settings.skipAutoPermissionPrompt, undefined, 'manual mode leaves the auto opt-in alone');
   const mcp = JSON.parse(readFileSync(launchN.args[launchN.args.indexOf('--mcp-config') + 1], 'utf8'));
   assert.ok(existsSync(mcp.mcpServers.crew.args[0]), 'MCP script path exists');
   // Identity is in mcp.json too, so sessions that don't inherit the launch env (daemon forks, /mcp reconnect) connect.
@@ -206,6 +207,8 @@ test('full flow: project, agents, worktrees, hooks, messaging', async () => {
   await internal(tA, '/mcp/broadcast', { body: 'main is green again' });
   assert.match((await internal(tN, '/mcp/read_inbox', {})).body.text, /to everyone.*\n  main is green again/);
   assert.equal((await internal(tA, '/mcp/read_inbox', {})).body.text.includes('main is green'), false);
+  // This project lets developers reach the human directly (pm-questions.test.js covers the default).
+  await api('PATCH', `/api/projects/${p.body.id}`, { settings: { questionsViaPm: false } });
   await internal(tN, '/mcp/notify_human', { body: 'need a Figma link', urgency: 'high' });
   const msgs = (await api('GET', `/api/projects/${p.body.id}/messages`)).body;
   assert.ok(msgs.some((m: { to: string; body: string }) => m.to === 'human' && m.body === 'need a Figma link'));
@@ -232,6 +235,21 @@ test('full flow: project, agents, worktrees, hooks, messaging', async () => {
     return l.env.CREW_SESSION_TOKEN !== tN && l;
   });
   assert.equal(relaunch.args[relaunch.args.indexOf('--resume') + 1], firstSession);
+
+  // One switch moves every agent to the project's default mode, and auto launches without the opt-in dialog.
+  const sw = await api('PATCH', `/api/projects/${p.body.id}`, { settings: { defaultPermissionMode: 'auto' }, applyPermissionModeToAgents: true });
+  assert.equal(sw.status, 200, JSON.stringify(sw.body));
+  assert.equal(sw.body.restartRequired, true);
+  const after = (await api('GET', `/api/projects/${p.body.id}`)).body.agents;
+  assert.deepEqual(after.map((a: { permissionMode: string }) => a.permissionMode), ['auto', 'auto']);
+  await api('POST', `/api/agents/${nova.id}/stop`);
+  await api('POST', `/api/agents/${nova.id}/start`, {});
+  const autoLaunch = await waitFor(() => {
+    const l = fakeLaunch('nova');
+    return l.args[l.args.indexOf('--permission-mode') + 1] === 'auto' && l;
+  });
+  const autoSettings = JSON.parse(readFileSync(autoLaunch.args[autoLaunch.args.indexOf('--settings') + 1], 'utf8'));
+  assert.equal(autoSettings.skipAutoPermissionPrompt, true);
 
   // Kill switch.
   assert.equal((await api('POST', `/api/projects/${p.body.id}/stop-all`)).body.stopped, 2);
