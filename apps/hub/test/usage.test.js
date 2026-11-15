@@ -20,6 +20,7 @@ test('sums usage once per assistant message, ignoring repeats and non-assistant 
     cacheReadTokens: 100,
     cacheCreationTokens: 5,
     turns: 2,
+    contextTokens: 3, // the latest message: input 3, no cache
   });
 });
 

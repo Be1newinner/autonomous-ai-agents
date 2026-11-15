@@ -8,9 +8,11 @@ export interface TokenUsage {
   cacheReadTokens: number;
   cacheCreationTokens: number;
   turns: number;
+  /** Size of the context on the latest turn (input + cache reads + cache writes): what the next turn re-reads. */
+  contextTokens: number;
 }
 
-export const emptyUsage = (): TokenUsage => ({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, turns: 0 });
+export const emptyUsage = (): TokenUsage => ({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, turns: 0, contextTokens: 0 });
 
 /** Totals for a transcript's text. Each assistant message is counted once (streamed chunks repeat its id). */
 export function usageFromTranscript(text: string): TokenUsage {
@@ -30,13 +32,16 @@ export function usageFromTranscript(text: string): TokenUsage {
     last.set(e.message?.id ?? `anon-${anon++}`, u);
   }
   const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+  let latest: Record<string, unknown> | undefined;
   for (const u of last.values()) {
+    latest = u;
     total.inputTokens += n(u.input_tokens);
     total.outputTokens += n(u.output_tokens);
     total.cacheReadTokens += n(u.cache_read_input_tokens);
     total.cacheCreationTokens += n(u.cache_creation_input_tokens);
     total.turns++;
   }
+  if (latest) total.contextTokens = n(latest.input_tokens) + n(latest.cache_read_input_tokens) + n(latest.cache_creation_input_tokens);
   return total;
 }
 

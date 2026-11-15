@@ -24,6 +24,18 @@ This covers M0–M3 and most of M4 in the [roadmap](#12-roadmap).
 
 **Not built yet:** per-agent browsers, budgets, PR creation and the Lead's approval modes (`manual`/`assisted`).
 
+## Accuracy and token controls
+
+- **Root branch** (Settings → Project): when set, every worktree, the Project Manager's included, is created strictly from it. Per-agent branches are locked and there is no fallback.
+- **Models:** with nothing chosen, main agents run on Sonnet and subagents on Haiku; pick Opus per agent when needed.
+- **Quality gate:** a developer can only move a task to review when its work is committed and the project's checks (Settings → *Checks before a task can go to review*, e.g. `pnpm typecheck`, `pnpm test`) pass. Failures go back to the developer.
+- **Acceptance criteria and scope:** `jira_assign` / `jira_create` require acceptance criteria (switchable) and take a file `scope`; Crew warns when two open tasks overlap.
+- **Pre-merge review:** `merge_task` first has a cheap model (Haiku, `CREW_REVIEW_MODEL`) check the diff against the criteria; a clear FAIL blocks the merge (`skip_review` overrides). Switchable.
+- **Project brief:** every agent gets a compact brief (stack, commands, layout). Put your own in `.crew/brief.md` to replace the generated one.
+- **Fewer wasted turns:** normal messages to one agent are batched into a single nudge (`CREW_NUDGE_BATCH_MS`, default 4000); only the Project Manager can `broadcast`; `jira_get` returns a brief view unless `full=true`.
+- **Handoff sessions:** a session whose context passes `CREW_RESUME_MAX_CONTEXT` (default 120000 tokens) isn't resumed: a fresh one starts with a compact handoff note.
+- **Usage:** token totals per agent and task at `GET /api/projects/:id/usage`.
+
 ## Quick start
 
 Requirements: Node.js 22.18 or newer (Crew runs its TypeScript directly with Node, so there's no build step), pnpm, git, and [Claude Code](https://claude.com/claude-code) on your `PATH` and logged in.

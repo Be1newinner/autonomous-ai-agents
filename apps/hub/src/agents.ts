@@ -11,6 +11,7 @@ import type { Bus } from './bus.ts';
 import type { HubConfig } from './config.ts';
 import { writeAgentFiles } from './agentFiles.ts';
 import { usageFromFile } from './usage.ts';
+import { buildHandoff, shouldStartFresh } from './handoff.ts';
 import { mainModel, subagentModel } from './models.ts';
 import { launcherConfigDir } from './claudeInstalls.ts';
 import { accountKey, detectUsageLimit, limitActive, stripAnsi } from './usageLimit.ts';
@@ -386,7 +387,23 @@ export class AgentManager {
 
     // Resume this worktree's previous conversation if Claude actually saved it.
     const last = this.db.lastSessionInWorktree(agent.id, wt.path);
-    const canResume = !opts.fresh && last && last.transcriptPath && existsSync(last.transcriptPath);
+    const resumable = !opts.fresh && last && last.transcriptPath && existsSync(last.transcriptPath);
+    // A session whose context has grown large is not resumed: every turn would re-read all of it.
+    // Start clean with a compact handoff instead.
+    const tooBig = Boolean(resumable && last && shouldStartFresh(last.contextTokens));
+    const canResume = resumable && !tooBig;
+    if (tooBig && last) {
+      const handoff = await buildHandoff({
+        taskKey,
+        branch: wt.branch,
+        worktreePath: wt.path,
+        transcriptPath: last.transcriptPath,
+        contextTokens: last.contextTokens,
+        spec: this.db.getTaskMeta(project.id, taskKey),
+      }).catch(() => null);
+      if (handoff) opts = { ...opts, initialPrompt: opts.initialPrompt ? `${handoff}\n\n---\n\n${opts.initialPrompt}` : handoff };
+      this.db.audit('crew', 'session.handoff', agentId, { contextTokens: last.contextTokens });
+    }
     const claudeSessionId = canResume ? last!.claudeSessionId : randomUUID();
     const model = mainModel(agent, project.settings);
 

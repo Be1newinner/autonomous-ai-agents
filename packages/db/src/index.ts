@@ -428,10 +428,10 @@ export class CrewDb {
     this.sql.prepare('UPDATE sessions SET transcript_path = ? WHERE id = ?').run(transcriptPath, sessionRowId);
   }
 
-  setSessionUsage(id: string, u: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheCreationTokens: number; turns: number }) {
+  setSessionUsage(id: string, u: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheCreationTokens: number; turns: number; contextTokens: number }) {
     this.sql
-      .prepare('UPDATE sessions SET input_tokens = ?, output_tokens = ?, cache_read_tokens = ?, cache_creation_tokens = ?, turns = ? WHERE id = ?')
-      .run(u.inputTokens, u.outputTokens, u.cacheReadTokens, u.cacheCreationTokens, u.turns, id);
+      .prepare('UPDATE sessions SET input_tokens = ?, output_tokens = ?, cache_read_tokens = ?, cache_creation_tokens = ?, turns = ?, context_tokens = ? WHERE id = ?')
+      .run(u.inputTokens, u.outputTokens, u.cacheReadTokens, u.cacheCreationTokens, u.turns, u.contextTokens, id);
   }
 
   endSession(id: string, exitCode: number | null) {
@@ -447,6 +447,7 @@ export class CrewDb {
     return {
       claudeSessionId: String(r.claude_session_id),
       transcriptPath: r.transcript_path == null ? null : String(r.transcript_path),
+      contextTokens: Number(r.context_tokens ?? 0),
     };
   }
 
