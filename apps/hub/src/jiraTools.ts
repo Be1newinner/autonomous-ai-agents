@@ -12,6 +12,7 @@ import { HttpError, type AgentManager } from './agents.ts';
 import type { JiraService } from './jira.ts';
 import { SYSTEM, type Messaging } from './messaging.ts';
 import type { Rhythm } from './rhythm.ts';
+import { requireApprovedPlan } from './plans.ts';
 import { formatReport, gateTask, recordBounce, reportProblems } from './quality.ts';
 import { criteriaText, descriptionHasCriteria, normalizeCriteria, normalizeScope, scopeOverlaps, specText } from './taskSpec.ts';
 
@@ -308,6 +309,7 @@ export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, mes
 
     jira_assign: async (a, body) => {
       if (!a.isLead) throw new HttpError(403, 'Only the Project Manager can assign issues.');
+      requireApprovedPlan(db, a.projectId);
       const b = z
         .object({
           key: z.string(),
@@ -397,6 +399,7 @@ export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, mes
 
     jira_create: async (a, body) => {
       if (!a.isLead) throw new HttpError(403, 'Only the Project Manager can create issues.');
+      requireApprovedPlan(db, a.projectId);
       const b = z
         .object({
           summary: z.string().min(3).max(250),

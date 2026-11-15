@@ -73,9 +73,9 @@ export interface ProjectSettings {
   postMergeChecks: boolean;
   /** Gate or review failures on one task before it is escalated to the human (0 = never). */
   maxAttempts: number;
-  /** Tokens one task may use before the agent is paused and the human is told (0 = no budget). */
+  /** Fresh tokens one task may use (across agents) before its agent is paused and the human is told (0 = no budget). */
   taskTokenBudget: number;
-  /** Tokens one agent may use per session before it is paused and the human is told (0 = no budget). */
+  /** Fresh tokens one agent session may use before it is paused and the human is told (0 = no budget). */
   agentTokenBudget: number;
   /** The Project Manager must propose its task split with propose_plan and wait for approval before assigning. */
   approvePlans: boolean;
@@ -230,8 +230,8 @@ export interface Review {
   details: string;
   options: ReviewOption[];
   suggestion: string;
-  /** `tool`: sent with request_review. `terminal`: Crew picked up a question the agent asked in its terminal. */
-  source: 'tool' | 'terminal';
+  /** `tool`: sent with request_review. `terminal`: Crew picked up a question the agent asked in its terminal. `plan`: the Project Manager's task split, proposed with propose_plan. */
+  source: 'tool' | 'terminal' | 'plan';
   status: ReviewStatus;
   answer: string | null;
   /** Detailed check by the Project Manager's AI. */

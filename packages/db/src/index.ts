@@ -164,7 +164,7 @@ function toReview(r: Row): Review {
     details: String(r.details ?? ''),
     options: JSON.parse(String(r.options ?? '[]')) as ReviewOption[],
     suggestion: String(r.suggestion ?? ''),
-    source: r.source === 'terminal' ? 'terminal' : 'tool',
+    source: r.source === 'terminal' ? 'terminal' : r.source === 'plan' ? 'plan' : 'tool',
     status: String(r.status) as Review['status'],
     answer: r.answer == null ? null : String(r.answer),
     analysis: r.analysis == null ? null : String(r.analysis),
@@ -185,7 +185,7 @@ export interface NewReview {
   details: string;
   options: ReviewOption[];
   suggestion: string;
-  source?: 'tool' | 'terminal';
+  source?: 'tool' | 'terminal' | 'plan';
 }
 
 function toMessage(r: Row): Message {
@@ -813,6 +813,11 @@ export class CrewDb {
       } catch {}
     }
     return done;
+  }
+
+  countAudit(action: string, target: string): number {
+    const r = this.sql.prepare('SELECT COUNT(*) AS n FROM audit_log WHERE action = ? AND target = ?').get(action, target) as Row;
+    return Number(r.n);
   }
 
   recentAudit(limit = 100) {

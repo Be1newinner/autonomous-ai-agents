@@ -20,6 +20,9 @@ import { ReviewService } from './reviews.ts';
 import { mergeTools } from './merge.ts';
 import { Rhythm } from './rhythm.ts';
 import { PmQuestions } from './pmQuestions.ts';
+import { ConflictWatcher } from './conflicts.ts';
+import { enforceBudgets } from './budget.ts';
+import { planTools } from './plans.ts';
 import { z } from 'zod';
 
 export interface Hub {
@@ -72,6 +75,12 @@ export function createHub(cfg: HubConfig, dbFile: string, opts: HubOptions = {})
       messaging.send({ projectId: a.projectId, from: SYSTEM, to: lead.handle, kind: 'system', body });
     }
   };
+  // Over a token budget: pause the agent once its turn has ended (the Stop hook still needs to answer first).
+  agents.onUsageRecorded = (a) => {
+    enforceBudgets(db, messaging, a, (paused) => {
+      setTimeout(() => void agents.stop(paused.id).catch(() => undefined), 1500).unref();
+    });
+  };
   const secrets = opts.secrets ?? openSecretStore();
   const jira = new JiraService(db, bus, secrets, agents, messaging);
   const config = new ProjectConfigService(db, (projectId) => {
@@ -90,6 +99,10 @@ export function createHub(cfg: HubConfig, dbFile: string, opts: HubOptions = {})
     }
     jira.start();
   }
+
+  // Developers who edit the same files get told, once, so they coordinate before merge time.
+  const conflictWatcher = ConflictWatcher.forHub(db, agents, messaging);
+  if (opts.background !== false) conflictWatcher.start();
 
   const app = express();
   app.disable('x-powered-by');
@@ -153,7 +166,7 @@ export function createHub(cfg: HubConfig, dbFile: string, opts: HubOptions = {})
       );
     },
   };
-  app.use('/internal', rejectBrowsers, internalRouter(db, agents, messaging, { ...ops.tools, ...reviewTool, ...mergeTools(db, agents, messaging, cfg, rhythm), end_round: (a) => rhythm.endRound(a) }, reviews, pmQuestions));
+  app.use('/internal', rejectBrowsers, internalRouter(db, agents, messaging, { ...ops.tools, ...reviewTool, ...mergeTools(db, agents, messaging, cfg, rhythm), ...planTools(db, agents, reviews), end_round: (a) => rhythm.endRound(a) }, reviews, pmQuestions));
   app.use('/api', cors(cfg), requireUserToken(cfg), apiRouter(db, agents, messaging, { jira, jiraOps: ops, config, skillsFor, reviews }));
   app.use((_req, res) => res.status(404).json({ error: 'Not found' }));
 
@@ -175,6 +188,7 @@ export function createHub(cfg: HubConfig, dbFile: string, opts: HubOptions = {})
     pmQuestions,
     async close() {
       pmQuestions.stop();
+      conflictWatcher.stop();
       reviews.stopAll();
       messaging.stop();
       jira.stop();

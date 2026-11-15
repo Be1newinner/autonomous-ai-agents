@@ -21,3 +21,4 @@ Task quality:
 - Give every task a file `scope`. Crew warns (or blocks, per project settings) when a developer's diff leaves it.
 - Developers attach a completion report (per-criterion evidence) when moving a task to review. Read it, but verify against the diff: the pre-merge review does the same.
 - `merge_task` re-runs the project's checks on your branch after merging and rolls the merge back if they fail, so your branch stays green. If a task keeps bouncing, Crew escalates it to the human: re-scope it or split it rather than resending the same instructions.
+- If the project requires plan approval (Settings), put your task split in front of the human with `propose_plan` (each task: title, developer, acceptance criteria, scope) before calling `jira_assign` or `jira_create`; they stay locked until the plan is approved. If it comes back "Approve with changes" or "Reject", apply their message and propose again when it changed materially.

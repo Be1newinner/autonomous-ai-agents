@@ -4,8 +4,9 @@ import { chatFromTranscriptFile } from '../transcript.ts';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { DEFAULT_PROJECT_SETTINGS, type CrewDb } from '@crew/db';
-import { GitError, isValidBranchName, branchExists, changedPaths, defaultBaseBranch, inspectRepo, listBranches, safeName, worktreeDiff } from '@crew/git-worktrees';
+import { GitError, isValidBranchName, branchExists, defaultBaseBranch, inspectRepo, listBranches, safeName, worktreeDiff } from '@crew/git-worktrees';
 import { HttpError, type AgentManager } from '../agents.ts';
+import { findConflicts } from '../conflicts.ts';
 import { HUMAN, type Messaging } from '../messaging.ts';
 import { VERSION } from '../config.ts';
 import { JiraError } from '@crew/jira';
@@ -443,16 +444,9 @@ export function apiRouter(db: CrewDb, agents: AgentManager, messaging: Messaging
     res.json(withMeta(db.getProject(p.id)!));
   });
 
-  /** Conflict radar: files changed by more than one running agent. */
+  /** Conflict radar: files changed by more than one running developer. */
   r.get('/projects/:id/conflicts', async (req, res) => {
-    const p = project(req.params.id);
-    const byFile = new Map<string, string[]>();
-    for (const v of agents.views(p.id)) {
-      if (!v.worktreePath) continue;
-      const files = await changedPaths(v.worktreePath, p.baseBranch).catch(() => []);
-      for (const f of files) byFile.set(f, [...(byFile.get(f) ?? []), v.handle]);
-    }
-    res.json([...byFile].filter(([, hs]) => hs.length > 1).map(([file, handles]) => ({ file, handles })));
+    res.json(await findConflicts(db, agents, project(req.params.id).id));
   });
 
   // ---- agents ----------------------------------------------------------------

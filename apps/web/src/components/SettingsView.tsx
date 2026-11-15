@@ -329,10 +329,10 @@ function GeneralCard({ project, onChanged }: { project: ProjectFull; onChanged: 
             <input className={inputCls} type="number" min={0} value={maxAttempts} onChange={(e) => setMaxAttempts(e.target.value)} />
           </Field>
           <span />
-          <Field label="Token budget per task" hint="Total tokens one task may use before its agent is paused. 0 = no budget.">
+          <Field label="Token budget per task" hint="Fresh tokens (input, output, cache writes) one task may use across all agents before its agent is paused. 0 = no budget.">
             <input className={inputCls} type="number" min={0} step={100000} value={taskTokenBudget} onChange={(e) => setTaskTokenBudget(e.target.value)} />
           </Field>
-          <Field label="Token budget per agent" hint="Total tokens one agent may use before it is paused. 0 = no budget.">
+          <Field label="Token budget per session" hint="Fresh tokens one agent session may use before it is paused. 0 = no budget.">
             <input className={inputCls} type="number" min={0} step={100000} value={agentTokenBudget} onChange={(e) => setAgentTokenBudget(e.target.value)} />
           </Field>
         </div>

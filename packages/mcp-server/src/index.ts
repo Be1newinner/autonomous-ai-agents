@@ -284,6 +284,29 @@ if (manifest?.isLead) server.registerTool(
 
 if (manifest?.isLead) {
   server.registerTool(
+    'propose_plan',
+    {
+      description:
+        'Put your task split in front of the human for approval BEFORE assigning or creating tasks (required when the project has plan approval on; jira_assign and jira_create refuse until it is approved). ' +
+        'Each task needs a title, who should do it, acceptance criteria and the files it touches. Approval arrives as a message.',
+      inputSchema: {
+        goal: z.string().describe('What the human asked for, in one or two sentences'),
+        tasks: z
+          .array(
+            z.object({
+              title: z.string(),
+              summary: z.string().optional(),
+              assignee: z.string().optional().describe('Developer handle without @'),
+              acceptance: z.array(z.string()).optional().describe('Checkable done-criteria; write `run: <command>` for ones Crew can execute'),
+              scope: z.array(z.string()).optional().describe('Repo paths the task touches'),
+            }),
+          )
+          .describe('The proposed tasks'),
+      },
+    },
+    async (args) => run('propose_plan', args),
+  );
+  server.registerTool(
     'merge_task',
     {
       description:

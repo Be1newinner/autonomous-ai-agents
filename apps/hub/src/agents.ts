@@ -87,6 +87,8 @@ export class AgentManager {
   private limits = new Map<string, UsageLimit>();
   /** Called once when an account first hits its limit. */
   onUsageLimit: ((agent: Agent, limit: UsageLimit) => void) | null = null;
+  /** Called after a turn's token totals were stored (budget checks hang off this). */
+  onUsageRecorded: ((agent: Agent) => void) | null = null;
 
   private db: CrewDb;
   private bus: Bus;
@@ -688,7 +690,10 @@ export class AgentManager {
     const path = transcriptPath ?? l?.transcriptPath;
     if (!l || !path) return;
     const u = usageFromFile(path);
-    if (u) this.db.setSessionUsage(l.sessionRowId, u);
+    if (!u) return;
+    this.db.setSessionUsage(l.sessionRowId, u);
+    const agent = this.db.getAgent(agentId);
+    if (agent) this.onUsageRecorded?.(agent);
   }
 
   /**
