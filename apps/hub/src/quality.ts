@@ -20,6 +20,12 @@ const SOURCE_FILE = /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|rb|php|cs|swift|c|cc|cpp
 
 export const isTestFile = (f: string) => TEST_FILE.test(f);
 
+/** An untracked file that is real work: source code, or anything inside the task's declared scope (not copied files). */
+export function isWorkFile(f: string, scope: readonly string[], copied: readonly string[] = []): boolean {
+  if (NOISE.test(f) || copied.some((c) => f === c.replace(/^\.\//, '') || f.startsWith(c.replace(/^\.\//, '').replace(/\/+$/, '') + '/'))) return false;
+  return SOURCE_FILE.test(f) || scope.some((s) => f === s || f.startsWith(s + '/'));
+}
+
 /** Changed files that fall outside every scope path. An empty scope means "not declared": nothing is outside it. */
 export function outOfScope(files: readonly string[], scope: readonly string[]): string[] {
   if (!scope.length) return [];
@@ -94,7 +100,7 @@ export async function gateTask(
   o: { base: string | null; settings: ProjectSettings; scope: string[]; criteria: string[]; timeoutMs?: number },
 ): Promise<GateResult> {
   const commands = [...o.settings.verifyCommands, ...criterionCommands(o.criteria)];
-  const checks = await verifyWork(cwd, commands, o.timeoutMs);
+  const checks = await verifyWork(cwd, commands, o.timeoutMs, { untrackedCounts: (f) => isWorkFile(f, o.scope, o.settings.worktreeCopy) });
   if (!checks.ok) return { ok: false, report: checks.report, warnings: [] };
 
   const files = await changedSince(cwd, o.base);

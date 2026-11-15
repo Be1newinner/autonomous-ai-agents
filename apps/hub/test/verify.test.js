@@ -19,6 +19,19 @@ test('clean worktree with no checks passes; untracked files are ignored', async 
   assert.deepEqual(await verifyWork(repo, []), { ok: true, report: '' });
 });
 
+test('with untrackedCounts, only the untracked files it accepts are refused', async () => {
+  const counts = (f) => f.endsWith('.ts');
+  writeFileSync(join(repo, 'new-file.ts'), 'x');
+  writeFileSync(join(repo, 'made-by-setup'), 'x');
+  const r = await verifyWork(repo, [], undefined, { untrackedCounts: counts });
+  assert.equal(r.ok, false);
+  assert.match(r.report, /uncommitted changes \(new-file\.ts\)/);
+  assert.doesNotMatch(r.report, /made-by-setup|\.env\.local/);
+  g('add', 'new-file.ts');
+  g('commit', '-q', '-m', 'add new file');
+  assert.equal((await verifyWork(repo, [], undefined, { untrackedCounts: counts })).ok, true);
+});
+
 test('uncommitted tracked changes are refused', async () => {
   writeFileSync(join(repo, 'a.txt'), '2');
   const r = await verifyWork(repo, []);

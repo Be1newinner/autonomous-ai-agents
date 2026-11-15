@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CrewDb, DEFAULT_PROJECT_SETTINGS } from '@crew/db';
 
-const { outOfScope, missingTests, criterionCommands, judgedCriteria, reportProblems, formatReport, gateTask, recordBounce } = await import('../src/quality.ts');
+const { isWorkFile, outOfScope, missingTests, criterionCommands, judgedCriteria, reportProblems, formatReport, gateTask, recordBounce } = await import('../src/quality.ts');
 const { pickReviewModel, reviewPrompt } = await import('../src/taskReview.ts');
 
 test('outOfScope: only real files outside every scope path count', () => {
@@ -55,6 +55,16 @@ test('review model: cheap by default, stronger for big diffs and shared contract
   assert.match(pickReviewModel(' packages/db/src/migrations.ts | 4 ++\n 1 file changed', 500).reason, /shared contract/);
   assert.notEqual(pickReviewModel(small, 500).model, pickReviewModel(small, 30_000).model);
   assert.match(reviewPrompt({ project: 'P', taskKey: 'K-1', summary: 's', criteria: [], stat: '', diff: '', truncated: false, report: 'Summary: did it' }), /Treat every claim as unverified[\s\S]*Summary: did it/);
+});
+
+test('isWorkFile: new source or in-scope files are work; setup output and copied files are not', () => {
+  assert.equal(isWorkFile('src/new.ts', []), true);
+  assert.equal(isWorkFile('docs/notes.md', ['docs']), true, 'inside the declared scope');
+  assert.equal(isWorkFile('docs/notes.md', []), false, 'a markdown file outside any scope is not forced');
+  assert.equal(isWorkFile('made-by-setup', []), false);
+  assert.equal(isWorkFile('.env.local', ['.']), false);
+  assert.equal(isWorkFile('config/local.ts', [], ['config']), false, 'copied by worktreeCopy');
+  assert.equal(isWorkFile('dist/out.js', []), false);
 });
 
 // ---- the gate against a real repository -------------------------------------------------
