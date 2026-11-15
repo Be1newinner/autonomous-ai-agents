@@ -1,3 +1,4 @@
+import { buildBrief } from './brief.ts';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Agent, Project, SkillInfo } from '@crew/shared/types';
@@ -97,6 +98,10 @@ export function writeAgentFiles(
     lead: leadTpl,
     skills: skillsSection(agent, allSkills),
     jira: jiraSection(project, agent),
+    brief: (() => {
+      const b = buildBrief(project.repoPath, project.name);
+      return b ? `## Project brief\nStart here instead of exploring from scratch; read the code only where the task needs it.\n${b}\n` : '';
+    })(),
     root: project.settings.rootBranch
       ? `## Root branch\nThis project has a root branch, \`${project.settings.rootBranch}\`. Every agent's worktree, yours included, was created from it. Branch only from it, and don't base work on any other branch.\n`
       : '',
