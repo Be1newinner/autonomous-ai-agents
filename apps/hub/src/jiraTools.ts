@@ -205,6 +205,7 @@ export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, mes
         }
       }
       await client.transition(key, t.id);
+      db.audit(a.handle, 'jira.transition', key, { task: key, to: t.to, handover: handingOver, warnings: warnings.length || undefined });
       db.patchTask(a.projectId, key, { status: t.to, statusCategory: t.toCategory });
       jira.publishTasks(a.projectId);
       refresh(a.projectId);

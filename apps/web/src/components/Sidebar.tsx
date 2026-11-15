@@ -6,11 +6,12 @@ import { bridge } from '@/lib/bridge';
 import { Button, ErrorText, Modal, inputCls } from './ui';
 
 export type ProjectWithAgents = Project & { agents: AgentView[] };
-export type View = 'agents' | 'comms' | 'reviews' | 'jira' | 'history' | 'board' | 'skills' | 'settings';
+export type View = 'attention' | 'agents' | 'comms' | 'reviews' | 'jira' | 'history' | 'board' | 'skills' | 'settings';
 
 export const RAIL_WIDTH = 76;
 
 const VIEWS: { key: View; label: string; icon: string }[] = [
+  { key: 'attention', label: 'Needs me', icon: '🔔' },
   { key: 'agents', label: 'Agents', icon: '🤖' },
   { key: 'comms', label: 'Team comms', icon: '💬' },
   { key: 'reviews', label: 'Reviews', icon: '✅' },
@@ -22,6 +23,7 @@ const VIEWS: { key: View; label: string; icon: string }[] = [
 ];
 
 export interface RailBadges {
+  attention?: number;
   agents?: number;
   comms?: number;
   reviews?: number;
@@ -144,7 +146,7 @@ export function Sidebar({
               {badge > 0 && (
                 <span
                   className={`absolute right-1 top-0.5 min-w-[1.1rem] rounded-full px-1 text-center text-[10px] font-semibold text-white ${
-                    v.key === 'reviews' ? 'bg-amber-500 text-black' : 'bg-emerald-500'
+                    v.key === 'reviews' || v.key === 'attention' ? 'bg-amber-500 text-black' : 'bg-emerald-500'
                   }`}
                 >
                   {badge > 99 ? '99+' : badge}

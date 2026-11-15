@@ -687,6 +687,28 @@ export class CrewDb {
     this.sql.prepare('UPDATE task_state SET escalated = 1 WHERE project_id = ? AND key = ?').run(projectId, key);
   }
 
+  /** Tasks that bounced at least once (and whether they were escalated). */
+  listProblemTasks(projectId: string): { key: string; attempts: number; escalated: boolean }[] {
+    return (
+      this.sql.prepare('SELECT key, attempts, escalated FROM task_state WHERE project_id = ? AND (attempts > 0 OR escalated = 1)').all(projectId) as Row[]
+    ).map((r) => ({ key: String(r.key), attempts: Number(r.attempts), escalated: Boolean(r.escalated) }));
+  }
+
+  /** Recent token-budget pauses for a project's agents, newest first. */
+  recentBudgetPauses(projectId: string, sinceIso: string): { handle: string; detail: string; at: string }[] {
+    const rows = this.sql
+      .prepare(`SELECT payload, ts FROM audit_log WHERE action = 'budget.exceeded' AND ts >= ? AND target LIKE ? ORDER BY id DESC LIMIT 50`)
+      .all(sinceIso, `%:${projectId}:%`) as Row[];
+    const out: { handle: string; detail: string; at: string }[] = [];
+    for (const r of rows) {
+      try {
+        const p = JSON.parse(String(r.payload)) as { agent?: string; used?: number; limit?: number; task?: string };
+        if (p.agent) out.push({ handle: p.agent, detail: `${p.task ?? 'Its session'} used ${p.used} tokens (budget ${p.limit}).`, at: String(r.ts) });
+      } catch {}
+    }
+    return out;
+  }
+
   /** Everything that happened to a task, oldest first (from the audit log). */
   taskTimeline(key: string, limit = 200): TimelineEvent[] {
     const rows = this.sql

@@ -179,6 +179,14 @@ export function AgentPane({
       </header>
 
       {agent.usageLimit && <UsageLimitBar agent={agent} onError={onError} />}
+      {!agent.usageLimit && agent.status === 'waiting-on-human' && (
+        <div className="flex items-center gap-2 border-b border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-xs text-sky-200">
+          <span className="min-w-0 flex-1 truncate">Waiting for you{agent.statusDetail ? `: ${agent.statusDetail}` : ''}</span>
+          <button className="shrink-0 underline" onClick={() => window.dispatchEvent(new CustomEvent('crew:view', { detail: 'attention' }))}>
+            Needs me
+          </button>
+        </div>
+      )}
 
       <div className="relative min-h-0 flex-1">
         <Terminal agentId={agent.id} running={running} focused={maximized} />

@@ -7,6 +7,7 @@ import { DEFAULT_PROJECT_SETTINGS, type CrewDb } from '@crew/db';
 import { GitError, isValidBranchName, branchExists, defaultBaseBranch, inspectRepo, listBranches, safeName, worktreeDiff } from '@crew/git-worktrees';
 import { HttpError, type AgentManager } from '../agents.ts';
 import { findConflicts } from '../conflicts.ts';
+import { buildAttention } from '../attention.ts';
 import { HUMAN, type Messaging } from '../messaging.ts';
 import { VERSION } from '../config.ts';
 import { JiraError } from '@crew/jira';
@@ -447,6 +448,26 @@ export function apiRouter(db: CrewDb, agents: AgentManager, messaging: Messaging
   /** Conflict radar: files changed by more than one running developer. */
   r.get('/projects/:id/conflicts', async (req, res) => {
     res.json(await findConflicts(db, agents, project(req.params.id).id));
+  });
+
+  /** Everything waiting on the human, most urgent first. */
+  r.get('/projects/:id/attention', (req, res) => {
+    const p = project(req.params.id);
+    res.json(
+      buildAttention({
+        reviews: db.listReviews(p.id),
+        agents: agents.views(p.id),
+        problemTasks: db.listProblemTasks(p.id),
+        budgetPauses: db.recentBudgetPauses(p.id, new Date(Date.now() - 24 * 3600_000).toISOString()),
+      }),
+    );
+  });
+
+  /** What happened to one task: assigned, started, gate failures, review, merge… plus its report and bounce count. */
+  r.get('/projects/:id/tasks/:key/timeline', (req, res) => {
+    const p = project(req.params.id);
+    const key = String(req.params.key).toUpperCase();
+    res.json({ key, events: db.taskTimeline(key), state: db.getTaskState(p.id, key), meta: db.getTaskMeta(p.id, key) });
   });
 
   // ---- agents ----------------------------------------------------------------

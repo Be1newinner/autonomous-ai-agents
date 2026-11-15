@@ -3,6 +3,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AgentView } from '@crew/shared/types';
 import { api, initHub, socket } from '@/lib/hub';
 import { useProject } from '@/lib/useProject';
+import { useAttention } from '@/lib/useAttention';
+import { NeedsMe } from '@/components/NeedsMe';
 import { AgentPane } from '@/components/AgentPane';
 import { HistoryView } from '@/components/HistoryView';
 import { AgentList } from '@/components/AgentList';
@@ -22,6 +24,7 @@ import type { PaneLayoutControls } from '@/components/PaneMenu';
 
 const LAST_PROJECT = 'crew.lastProject';
 const VIEW_TITLE: Record<View, string> = {
+  attention: 'Needs me',
   agents: 'Agents',
   comms: 'Team comms',
   reviews: 'Reviews',
@@ -51,6 +54,8 @@ export default function Home() {
   const [conflicts, setConflicts] = useState<{ file: string; handles: string[] }[]>([]);
 
   const { project, agents, messages, tasks, reviews, error, reload } = useProject(selected);
+  // Refresh "Needs me" right away when a review opens or an agent starts waiting.
+  const attention = useAttention(selected, `${reviews.filter((r) => r.status === 'open').length}:${agents.map((a) => a.status).join(',')}`);
   // Which agents are on screen: remembered per project; first time, the Project Manager.
   useEffect(() => {
     if (!selected) return;
@@ -90,10 +95,13 @@ export default function Home() {
       loadProjects().catch((e: Error) => setToast(e.message));
     });
     const onToast = (e: Event) => setToast(String((e as CustomEvent).detail));
+    const onView = (e: Event) => setView(String((e as CustomEvent).detail) as View);
     window.addEventListener('crew:toast', onToast);
+    window.addEventListener('crew:view', onView);
     return () => {
       off();
       window.removeEventListener('crew:toast', onToast);
+      window.removeEventListener('crew:view', onView);
     };
   }, [loadProjects]);
 
@@ -200,7 +208,7 @@ export default function Home() {
         connected={connected}
         view={view}
         onView={setView}
-        badges={{ comms: unreadForYou, reviews: openReviews, jira: openTasks }}
+        badges={{ attention: attention.length, comms: unreadForYou, reviews: openReviews, jira: openTasks }}
       />
 
       {showList && (
@@ -292,11 +300,23 @@ export default function Home() {
 
         {error && <div className="p-3 text-sm text-red-300">{error}</div>}
 
+        {project && view === 'attention' && (
+          <NeedsMe
+            projectId={project.id}
+            items={attention}
+            onOpenReviews={() => setView('reviews')}
+            onOpenAgent={(handle) => {
+              const a = agents.find((x) => x.handle === handle);
+              if (a) pickAgents([a.id]);
+              setView('agents');
+            }}
+          />
+        )}
         {project && view === 'comms' && <Comms projectId={project.id} agents={agents} messages={messages} />}
         {project && view === 'reviews' && (
           <Reviews reviews={reviews} agents={agents} pmModel={lead?.model ?? project.settings.defaultModel} onOpenComms={() => setView('comms')} />
         )}
-        {project && view === 'jira' && <JiraTasks agents={agents} tasks={tasks} jiraConnected={Boolean(project.jira)} />}
+        {project && view === 'jira' && <JiraTasks projectId={project.id} agents={agents} tasks={tasks} jiraConnected={Boolean(project.jira)} />}
         {project && view === 'board' && <BoardView project={project} agents={agents} tasks={tasks} onOpenSettings={() => setView('settings')} />}
         {project && view === 'history' && <HistoryView key={project.id} projectId={project.id} agents={agents} />}
         {project && view === 'skills' && <SkillsView projectId={project.id} agents={agents} />}

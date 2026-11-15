@@ -42,7 +42,7 @@ export function budgetBreaches(db: CrewDb, agent: Agent): BudgetBreach[] {
     const s = db.listSessions(agent.id).sort((x, y) => y.startedAt.localeCompare(x.startedAt))[0];
     if (s) {
       const used = freshTokens(s);
-      const subject = `session:${s.id}`;
+      const subject = `session:${agent.projectId}:${s.id}`;
       const level = newBudgetLevel(used, settings.agentTokenBudget, handled(subject));
       if (level) out.push({ scope: 'session', subject, label: `@${agent.handle}'s session`, used, limit: settings.agentTokenBudget, level });
     }
