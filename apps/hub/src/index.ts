@@ -7,7 +7,10 @@ const hub = createHub(cfg, paths.db());
 
 hub.server.on('error', (err: NodeJS.ErrnoException) => {
   if (err.code === 'EADDRINUSE') {
-    console.error(`[hub] Port ${cfg.port} is already in use. Is another Crew Hub running? (set CREW_HUB_PORT to change it)`);
+    console.error(
+      `[hub] Port ${cfg.port} is already in use, either by another Crew Hub or by a different program. ` +
+        `Set CREW_HUB_PORT to another port (and use the same value for the desktop app).`,
+    );
   } else console.error('[hub]', err);
   process.exit(1);
 });

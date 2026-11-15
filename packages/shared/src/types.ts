@@ -15,12 +15,71 @@ export type AgentRole = 'lead' | 'frontend' | 'backend' | 'fullstack' | 'qa' | '
 /** Claude Code `--permission-mode` choices. */
 export type PermissionMode = 'manual' | 'acceptEdits' | 'auto' | 'plan' | 'dontAsk' | 'bypassPermissions';
 
+export interface ProjectJira {
+  site: string;
+  projectKey: string;
+  /** The Lead's (admin) Jira account. The API token is in the OS keychain. */
+  adminEmail: string;
+  adminAccountId: string;
+  adminName: string;
+}
+
+/** Project-level settings. Mirrored in the repo's crew.json. */
+export interface ProjectSettings {
+  /** Untracked files copied from the main checkout into each new worktree (e.g. .env.local). */
+  worktreeCopy: string[];
+  /** Shell commands run in each new worktree before Claude starts (e.g. pnpm install). */
+  worktreeSetup: string[];
+  defaultModel: string | null;
+  defaultSubagentModel: string | null;
+  defaultPermissionMode: PermissionMode;
+  /** Start the Lead (the project's main CLI) as soon as the project is opened in the UI. */
+  autoStartLead: boolean;
+  /** With Jira: developers start their next assigned open issue on their own (on start, and after finishing one). */
+  autoPickTasks: boolean;
+}
+
 export interface Project {
   id: string;
   name: string;
   repoPath: string;
   baseBranch: string;
+  jira: ProjectJira | null;
+  settings: ProjectSettings;
   createdAt: string;
+}
+
+/** Status of the repo's crew.json, returned alongside a project. */
+export interface ProjectConfigStatus {
+  path: string;
+  exists: boolean;
+  error: string | null;
+}
+
+export interface AgentJira {
+  email: string;
+  accountId: string;
+  displayName: string;
+}
+
+export type TaskStatusCategory = 'new' | 'indeterminate' | 'done';
+
+/** A Jira issue as cached by the Hub for the Board. */
+export interface Task {
+  projectId: string;
+  key: string;
+  summary: string;
+  status: string;
+  statusCategory: TaskStatusCategory;
+  assigneeAccountId: string | null;
+  assigneeName: string | null;
+  /** Crew agent the issue is assigned to, when the assignee is an agent's Jira account. */
+  agentId: string | null;
+  priority: string | null;
+  issueType: string | null;
+  labels: string[];
+  url: string;
+  updatedAt: string;
 }
 
 export interface Agent {
@@ -30,12 +89,27 @@ export interface Agent {
   role: AgentRole;
   isLead: boolean;
   color: string;
+  /** Main agent model (`claude --model`). null = the user's Claude Code default. */
   model: string | null;
+  /** Model for subagents the agent spawns (CLAUDE_CODE_SUBAGENT_MODEL). null = Claude Code's default. */
+  subagentModel: string | null;
   permissionMode: PermissionMode;
+  /** Claude skills this agent should use. Pre-approved, and listed in its system prompt. */
+  skills: string[];
+  /** When true, every other discovered skill is turned off for this agent. */
+  onlySelectedSkills: boolean;
   personaNotes: string;
   portBase: number;
   /** Current task key, e.g. PROJ-123, or `local-<handle>` when there's no Jira task. */
   taskKey: string | null;
+  /** This agent's own Jira account (token in the OS keychain), or null. */
+  jira: AgentJira | null;
+  /** Branch this agent's work starts from (its worktree branch is created from it). null = the project's base branch. */
+  baseBranch: string | null;
+  /** Claude Code executable for this agent. null = the default `claude` (CREW_CLAUDE_BIN or PATH). Local only. */
+  claudeBin: string | null;
+  /** CLAUDE_CONFIG_DIR for this agent: a separate Claude login/account, settings and skills. null = default (~/.claude). Local only. */
+  claudeConfigDir: string | null;
   createdAt: string;
 }
 
@@ -74,6 +148,53 @@ export interface Worktree {
   head: string | null;
 }
 
+export interface ReviewOption {
+  label: string;
+  description: string;
+  pros: string[];
+  cons: string[];
+}
+
+export type ReviewStatus = 'open' | 'answered' | 'dismissed';
+export type AnalysisStatus = 'none' | 'running' | 'done' | 'error';
+
+/** A decision an agent needs from the human before it can continue. */
+export interface Review {
+  id: string;
+  projectId: string;
+  /** Per-project number shown as #N. */
+  seq: number;
+  agentId: string | null;
+  handle: string;
+  branch: string | null;
+  taskKey: string | null;
+  title: string;
+  question: string;
+  details: string;
+  options: ReviewOption[];
+  suggestion: string;
+  status: ReviewStatus;
+  answer: string | null;
+  /** Detailed check by the Project Manager's AI. */
+  analysis: string | null;
+  analysisStatus: AnalysisStatus;
+  createdAt: string;
+  answeredAt: string | null;
+}
+
+export type SkillSource = 'project' | 'user' | 'synced' | 'plugin';
+
+/** A Claude skill found on this machine or in the project repo. */
+export interface SkillInfo {
+  /** Name Claude Code uses (`Skill(name)`, skillOverrides), e.g. `pdf` or `engineering:debug`. */
+  name: string;
+  description: string;
+  source: SkillSource;
+  /** Plugin name for plugin skills. */
+  plugin: string | null;
+  path: string;
+}
+
 // ---- WebSocket protocol (UI <-> Hub) --------------------------------------
 
 export type ClientFrame =
@@ -89,6 +210,8 @@ export type ServerFrame =
   | { t: 'agent'; agent: AgentView }
   | { t: 'agent-removed'; agentId: string }
   | { t: 'message'; message: Message }
+  | { t: 'tasks'; projectId: string; tasks: Task[]; syncedAt: string; error: string | null }
+  | { t: 'review'; review: Review }
   | { t: 'error'; error: string };
 
 /** Channel names used with `sub` frames. */
@@ -97,5 +220,9 @@ export const channels = {
   pty: (agentId: string) => `pty:${agentId}`,
 };
 
-export const HUB_DEFAULT_PORT = 4317;
-export const WEB_DEFAULT_PORT = 3000;
+// Uncommon ports so Crew doesn't collide with dev servers (3000, 5173, 8080…) on the same machine.
+// Override with CREW_HUB_PORT / CREW_WEB_PORT.
+export const HUB_DEFAULT_PORT = 34596;
+export const WEB_DEFAULT_PORT = 34597;
+/** Value of `app` in the Hub's /health response, so clients can tell Crew apart from whatever else holds the port. */
+export const HUB_APP_ID = 'crew-hub';

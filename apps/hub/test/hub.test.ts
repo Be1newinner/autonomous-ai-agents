@@ -14,6 +14,7 @@ process.env.CREW_HOME = join(tmp, 'home');
 process.env.CREW_CLAUDE_BIN = join(here, 'fixtures/fake-claude.mjs');
 
 const { createHub } = await import('../src/app.ts');
+const { MemoryStore } = await import('../src/secrets.ts');
 const { loadConfig } = await import('../src/config.ts');
 const { LOOP_LIMIT } = await import('../src/messaging.ts');
 
@@ -27,7 +28,7 @@ let base = '';
 
 before(async () => {
   cfg = { ...loadConfig(), port: 0 };
-  hub = createHub(cfg, ':memory:');
+  hub = createHub(cfg, ':memory:', { secrets: new MemoryStore(), background: false, claudeDir: join(tmp, 'claude') });
   await new Promise<void>((r) => hub.server.listen(0, '127.0.0.1', () => r()));
   cfg.port = (hub.server.address() as AddressInfo).port;
   base = `http://127.0.0.1:${cfg.port}`;
@@ -104,6 +105,11 @@ test('full flow: project, agents, worktrees, hooks, messaging', async () => {
   assert.equal(p.status, 201, JSON.stringify(p.body));
   assert.equal(p.body.baseBranch, 'main');
 
+  // Every project gets a Project Manager Lead. This test brings its own, so remove the default one.
+  const pm = p.body.agents.find((a: { isLead: boolean }) => a.isLead);
+  assert.ok(pm?.isLead);
+  assert.equal((await api('DELETE', `/api/agents/${pm.id}`)).status, 204);
+
   const bad = await api('POST', `/api/projects/${p.body.id}/agents`, { handle: 'Human', role: 'x' });
   assert.equal(bad.status, 400);
 
@@ -125,7 +131,7 @@ test('full flow: project, agents, worktrees, hooks, messaging', async () => {
   assert.ok(launchN.args.includes('--session-id'));
   assert.equal(launchN.args[launchN.args.indexOf('--permission-mode') + 1], 'manual');
   const sysPrompt = launchA.args[launchA.args.indexOf('--append-system-prompt') + 1];
-  assert.match(sysPrompt, /You are the Lead/);
+  assert.match(sysPrompt, /You are the Project Manager/);
   const settings = JSON.parse(readFileSync(launchN.args[launchN.args.indexOf('--settings') + 1], 'utf8'));
   assert.ok(settings.hooks.Stop && settings.hooks.PostToolUse);
   const mcp = JSON.parse(readFileSync(launchN.args[launchN.args.indexOf('--mcp-config') + 1], 'utf8'));
@@ -149,6 +155,10 @@ test('full flow: project, agents, worktrees, hooks, messaging', async () => {
   const list = await internal(tN, '/mcp/list_agents', {});
   assert.match(list.body.text, /@atlas \(lead, planner\)/);
   assert.match(list.body.text, /@nova \(frontend, you\)/);
+  // Tool calls mark an agent as working; its turn ends with the Stop hook.
+  assert.equal(hub.agents.status(nova.id), 'working');
+  await internal(tN, '/hooks/Stop', {});
+  assert.equal(hub.agents.status(nova.id), 'idle');
 
   // A nudge waits until the TUI is ready (SessionStart + settle time), so it has not been typed yet.
   assert.equal(hub.agents.scrollback(nova.id).includes('got:[crew]'), false);

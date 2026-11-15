@@ -1,13 +1,16 @@
-import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import * as pty from '@lydell/node-pty';
 import type { CrewDb } from '@crew/db';
-import { ensureWorktree } from '@crew/git-worktrees';
+import { branchExists, currentBranch, defaultBaseBranch, ensureWorktree } from '@crew/git-worktrees';
 import { channels, paths } from '@crew/shared';
-import type { Agent, AgentStatus, AgentView } from '@crew/shared/types';
+import type { Agent, AgentStatus, AgentView, Project, SkillInfo } from '@crew/shared/types';
 import type { Bus } from './bus.ts';
 import type { HubConfig } from './config.ts';
 import { writeAgentFiles } from './agentFiles.ts';
+import { launcherConfigDir } from './claudeInstalls.ts';
 
 const SCROLLBACK_BYTES = 1024 * 1024;
 const HUMAN_TYPING_GRACE_MS = 4000;
@@ -34,32 +37,117 @@ interface Live {
   lastPromptAt: number;
   nudgeTimer: NodeJS.Timeout | null;
   pendingNudge: boolean;
+  /** Initial prompt for a restart into another task's worktree, applied when the agent goes idle. */
+  pendingSwitch: string | null;
   stopping: boolean;
+}
+
+/** An agent whose worktree setup commands are still running. */
+interface Preparing {
+  child: ChildProcess | null;
+  cancelled: boolean;
+  detail: string;
+  scrollback: string[];
+}
+
+export interface StartOptions {
+  fresh?: boolean;
+  cols?: number;
+  rows?: number;
+  /** First prompt for the session (passed to `claude` as its prompt argument). */
+  initialPrompt?: string;
 }
 
 export class AgentManager {
   private live = new Map<string, Live>();
+  /** Set during Hub shutdown so delayed restarts don't run against a closed database. */
+  private closing = false;
+  private preparing = new Map<string, Preparing>();
   private byToken = new Map<string, string>();
 
   private db: CrewDb;
   private bus: Bus;
   private cfg: HubConfig;
+  private skillsFor: (project: Project, claudeConfigDir: string | null) => SkillInfo[];
 
-  constructor(db: CrewDb, bus: Bus, cfg: HubConfig) {
+  constructor(
+    db: CrewDb,
+    bus: Bus,
+    cfg: HubConfig,
+    skillsFor: (project: Project, claudeConfigDir: string | null) => SkillInfo[] = () => [],
+  ) {
     this.db = db;
     this.bus = bus;
     this.cfg = cfg;
+    this.skillsFor = skillsFor;
+    // Agents may create and switch branches themselves; keep the shown branch current.
+    this.branchTimer = setInterval(() => {
+      for (const id of this.live.keys()) void this.refreshBranch(id);
+    }, 8000);
+    this.branchTimer.unref();
+  }
+
+  private branchTimer: NodeJS.Timeout;
+
+  /**
+   * Where an agent's work starts from:
+   *  1. the branch picked for this agent, if any;
+   *  2. for developers: the branch the Project Manager is on (its live branch, or
+   *     the one picked for it before it has started);
+   *  3. the project's base branch.
+   */
+  async startBranchFor(agent: Agent): Promise<string> {
+    if (agent.baseBranch) return agent.baseBranch; // picked explicitly: never silently replaced
+    const project = this.db.getProject(agent.projectId)!;
+    if (!agent.isLead) {
+      const fromLead = await this.leadBranch(agent.projectId);
+      if (fromLead && (await branchExists(project.repoPath, fromLead))) return fromLead;
+    }
+    return this.projectDefaultBranch(project);
+  }
+
+  /**
+   * The project's base branch, or, if it no longer exists (deleted or renamed),
+   * the repo's main branch, so agents without a picked branch can still start.
+   */
+  async projectDefaultBranch(project: Project): Promise<string> {
+    if (await branchExists(project.repoPath, project.baseBranch)) return project.baseBranch;
+    return (await defaultBaseBranch(project.repoPath)) ?? project.baseBranch;
+  }
+
+  /** The Project Manager's current branch (a real local branch), else the branch picked for it. */
+  async leadBranch(projectId: string): Promise<string | null> {
+    const lead = this.db.listAgents(projectId).find((a) => a.isLead);
+    if (!lead) return null;
+    const wt = this.live.get(lead.id)?.worktreePath ?? this.db.lastSession(lead.id)?.worktreePath ?? null;
+    if (wt && existsSync(wt)) {
+      const b = await currentBranch(wt).catch(() => null);
+      if (b && !b.startsWith('detached@')) return b;
+    }
+    return lead.baseBranch;
+  }
+
+  /** Re-reads the branch checked out in the agent's worktree and publishes it if it changed. */
+  async refreshBranch(agentId: string) {
+    const l = this.live.get(agentId);
+    if (!l) return;
+    const b = await currentBranch(l.worktreePath).catch(() => null);
+    if (b && b !== l.branch && this.live.get(agentId) === l) {
+      l.branch = b;
+      this.publish(agentId);
+    }
   }
 
   // ---- views ---------------------------------------------------------------
 
   view(agent: Agent): AgentView {
     const l = this.live.get(agent.id);
+    const prep = this.preparing.get(agent.id);
     const last = l ? null : this.db.lastSession(agent.id);
     return {
       ...agent,
-      status: l?.status ?? 'stopped',
-      statusDetail: l?.statusDetail ?? null,
+      status: l?.status ?? (prep ? 'starting' : 'stopped'),
+      statusDetail: l?.statusDetail ?? prep?.detail ?? null,
       branch: l?.branch ?? last?.branch ?? null,
       worktreePath: l?.worktreePath ?? last?.worktreePath ?? null,
       claudeSessionId: l?.claudeSessionId ?? last?.claudeSessionId ?? null,
@@ -82,7 +170,7 @@ export class AgentManager {
   }
 
   isRunning(agentId: string) {
-    return this.live.has(agentId);
+    return this.live.has(agentId) || this.preparing.has(agentId);
   }
 
   status(agentId: string): AgentStatus {
@@ -95,13 +183,19 @@ export class AgentManager {
   }
 
   scrollback(agentId: string): string {
-    return this.live.get(agentId)?.scrollback.join('') ?? '';
+    return (this.live.get(agentId)?.scrollback ?? this.preparing.get(agentId)?.scrollback ?? []).join('');
+  }
+
+  private emit(agentId: string, data: string, into?: string[]) {
+    into?.push(data);
+    this.bus.publish(channels.pty(agentId), { t: 'pty-out', agentId, data });
   }
 
   // ---- lifecycle -----------------------------------------------------------
 
-  async start(agentId: string, opts: { fresh?: boolean; cols?: number; rows?: number } = {}): Promise<AgentView> {
-    if (this.live.has(agentId)) throw new HttpError(409, 'Agent is already running');
+  async start(agentId: string, opts: StartOptions = {}): Promise<AgentView> {
+    if (this.closing) throw new HttpError(503, 'Crew is shutting down');
+    if (this.isRunning(agentId)) throw new HttpError(409, 'Agent is already running');
     const agent = this.db.getAgent(agentId);
     if (!agent) throw new HttpError(404, 'Agent not found');
     const project = this.db.getProject(agent.projectId)!;
@@ -112,15 +206,112 @@ export class AgentManager {
       root: paths.worktreesRoot(project.id),
       handle: agent.handle,
       taskKey,
-      baseBranch: project.baseBranch,
+      // An explicitly chosen branch, else (developers) the Project Manager's branch, else the project default.
+      baseBranch: await this.startBranchFor(agent),
+      copyFiles: project.settings.worktreeCopy,
     });
-    const files = writeAgentFiles(project, agent, { path: wt.path, branch: wt.branch, taskKey });
 
-    // Resume the previous conversation if it was in this same worktree and Claude actually saved it.
-    const last = this.db.lastSession(agent.id);
-    const canResume =
-      !opts.fresh && last && last.worktreePath === wt.path && last.transcriptPath && existsSync(last.transcriptPath);
+    const setup = project.settings.worktreeSetup.filter((c) => c.trim());
+    const marker = join(paths.agentDir(agent.id), 'setup-done', createHash('sha1').update(wt.path + '\0' + setup.join('\n')).digest('hex'));
+    if (setup.length && !existsSync(marker)) {
+      // Setup (e.g. `pnpm install`) can take minutes, so run it in the background and launch Claude afterwards.
+      const prep: Preparing = { child: null, cancelled: false, detail: 'setting up worktree', scrollback: [] };
+      this.preparing.set(agentId, prep);
+      this.publish(agentId);
+      void this.runSetup(agent, wt.path, setup, prep).then(async (ok) => {
+        if (prep.cancelled) return;
+        if (ok) {
+          mkdirSync(join(paths.agentDir(agent.id), 'setup-done'), { recursive: true });
+          writeFileSync(marker, new Date().toISOString());
+        }
+        this.preparing.delete(agentId);
+        try {
+          await this.launch(agent, project, wt, taskKey, opts, prep.scrollback);
+        } catch (err) {
+          this.emit(agentId, `\r\n\x1b[31m[crew] ${(err as Error).message}\x1b[0m\r\n`);
+          this.publish(agentId);
+        }
+      });
+      return this.view(agent);
+    }
+    return this.launch(agent, project, wt, taskKey, opts, []);
+  }
+
+  private agentProcessEnv(agent: Agent, project: Project, token: string | null): Record<string, string> {
+    const env = agentEnv(process.env);
+    Object.assign(env, {
+      TERM: 'xterm-256color',
+      COLORTERM: 'truecolor',
+      CREW_AGENT: agent.handle,
+      CREW_AGENT_ID: agent.id,
+      CREW_PROJECT_ID: project.id,
+      CREW_HUB_URL: `http://${this.cfg.host}:${this.cfg.port}`,
+      CREW_PORT_BASE: String(agent.portBase),
+      PORT: String(agent.portBase),
+    });
+    if (token) env.CREW_SESSION_TOKEN = token;
+    const subModel = agent.subagentModel ?? project.settings.defaultSubagentModel;
+    if (subModel) env.CLAUDE_CODE_SUBAGENT_MODEL = subModel;
+    // A separate Claude config folder = a separate Claude login/account, settings and skills.
+    if (agent.claudeConfigDir) {
+      mkdirSync(agent.claudeConfigDir, { recursive: true, mode: 0o700 });
+      env.CLAUDE_CONFIG_DIR = agent.claudeConfigDir;
+    }
+    return env;
+  }
+
+  /** Runs the project's worktree setup commands one by one, streaming output to the agent's terminal. */
+  private async runSetup(agent: Agent, cwd: string, commands: string[], prep: Preparing): Promise<boolean> {
+    const project = this.db.getProject(agent.projectId)!;
+    const env = this.agentProcessEnv(agent, project, null);
+    const shell = process.env.SHELL || '/bin/sh';
+    for (const cmd of commands) {
+      if (prep.cancelled) return false;
+      prep.detail = `setup: ${cmd}`;
+      this.publish(agent.id);
+      this.emit(agent.id, `\x1b[36m[crew] $ ${cmd}\x1b[0m\r\n`, prep.scrollback);
+      const code = await new Promise<number>((resolve) => {
+        const child = spawn(shell, ['-lc', cmd], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+        prep.child = child;
+        const out = (b: Buffer) => this.emit(agent.id, b.toString().replace(/\r?\n/g, '\r\n'), prep.scrollback);
+        child.stdout!.on('data', out);
+        child.stderr!.on('data', out);
+        child.on('error', (err) => {
+          out(Buffer.from(String(err.message) + '\n'));
+          resolve(127);
+        });
+        child.on('exit', (c) => resolve(c ?? 1));
+      });
+      prep.child = null;
+      if (code !== 0) {
+        this.emit(agent.id, `\x1b[31m[crew] setup command failed (exit ${code}). Starting Claude anyway; it can fix this, and setup runs again next start.\x1b[0m\r\n`, prep.scrollback);
+        return false;
+      }
+    }
+    this.emit(agent.id, `\x1b[32m[crew] worktree ready\x1b[0m\r\n`, prep.scrollback);
+    return true;
+  }
+
+  private async launch(
+    agent: Agent,
+    project: Project,
+    wt: { path: string; branch: string },
+    taskKey: string,
+    opts: StartOptions,
+    initialScrollback: string[],
+  ): Promise<AgentView> {
+    const agentId = agent.id;
+    const claudeBin = agent.claudeBin ?? this.cfg.claudeBin;
+    // A launcher script that sets CLAUDE_CONFIG_DIR itself decides the account (and so the skills).
+    const effectiveConfigDir = (claudeBin.startsWith('/') ? launcherConfigDir(claudeBin) : null) ?? agent.claudeConfigDir;
+    const startedFrom = await this.startBranchFor(agent);
+    const files = writeAgentFiles(project, agent, { path: wt.path, branch: wt.branch, taskKey, startedFrom }, this.skillsFor(project, effectiveConfigDir));
+
+    // Resume this worktree's previous conversation if Claude actually saved it.
+    const last = this.db.lastSessionInWorktree(agent.id, wt.path);
+    const canResume = !opts.fresh && last && last.transcriptPath && existsSync(last.transcriptPath);
     const claudeSessionId = canResume ? last!.claudeSessionId : randomUUID();
+    const model = agent.model ?? project.settings.defaultModel;
 
     const args = [
       ...(canResume ? ['--resume', claudeSessionId] : ['--session-id', claudeSessionId]),
@@ -134,26 +325,16 @@ export class AgentManager {
       files.systemPrompt,
       '--permission-mode',
       agent.permissionMode,
-      ...(agent.model ? ['--model', agent.model] : []),
+      ...(model ? ['--model', model] : []),
+      ...(opts.initialPrompt ? [opts.initialPrompt] : []),
     ];
 
     const token = randomBytes(24).toString('base64url');
-    const env = agentEnv(process.env);
-    Object.assign(env, {
-      TERM: 'xterm-256color',
-      COLORTERM: 'truecolor',
-      CREW_AGENT: agent.handle,
-      CREW_AGENT_ID: agent.id,
-      CREW_PROJECT_ID: project.id,
-      CREW_HUB_URL: `http://${this.cfg.host}:${this.cfg.port}`,
-      CREW_SESSION_TOKEN: token,
-      CREW_PORT_BASE: String(agent.portBase),
-      PORT: String(agent.portBase),
-    });
+    const env = this.agentProcessEnv(agent, project, token);
 
     let proc: pty.IPty;
     try {
-      proc = pty.spawn(this.cfg.claudeBin, args, {
+      proc = pty.spawn(claudeBin, args, {
         name: 'xterm-256color',
         cols: opts.cols ?? 120,
         rows: opts.rows ?? 36,
@@ -161,7 +342,7 @@ export class AgentManager {
         env,
       });
     } catch (err) {
-      throw new HttpError(500, `Could not start "${this.cfg.claudeBin}": ${(err as Error).message}`);
+      throw new HttpError(500, `Could not start Claude Code at "${claudeBin}": ${(err as Error).message}`);
     }
 
     const sessionRowId = this.db.startSession({ agentId, claudeSessionId, worktreePath: wt.path, branch: wt.branch });
@@ -175,19 +356,24 @@ export class AgentManager {
       token,
       status: 'starting',
       statusDetail: canResume ? 'resuming previous session' : null,
-      scrollback: [],
-      scrollbackBytes: 0,
+      scrollback: [...initialScrollback],
+      scrollbackBytes: initialScrollback.reduce((n, c) => n + c.length, 0),
       lastHumanInputAt: 0,
       readyAt: 0,
       lastPromptAt: 0,
       nudgeTimer: null,
       pendingNudge: false,
+      pendingSwitch: null,
       stopping: false,
     };
     this.live.set(agentId, l);
     this.byToken.set(token, agentId);
 
     proc.onData((data) => {
+      // Claude Code asks once per repository whether to trust the folder. Make that visible.
+      if (l.status === 'starting' && /trust\s*this\s*folder/i.test(data.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, ''))) {
+        this.setStatus(agentId, 'waiting-on-human', 'Claude asks to trust this folder: choose "Yes, I trust this folder" in the terminal');
+      }
       l.scrollback.push(data);
       l.scrollbackBytes += data.length;
       while (l.scrollbackBytes > SCROLLBACK_BYTES && l.scrollback.length > 1) {
@@ -207,12 +393,20 @@ export class AgentManager {
       this.publish(agentId);
     });
 
-    this.db.audit('human', 'agent.start', agentId, { worktree: wt.path, branch: wt.branch, resumed: !!canResume });
+    this.db.audit('human', 'agent.start', agentId, { worktree: wt.path, branch: wt.branch, resumed: !!canResume, model, claudeBin });
     this.publish(agentId);
     return this.view(agent);
   }
 
   stop(agentId: string): Promise<void> {
+    const prep = this.preparing.get(agentId);
+    if (prep) {
+      prep.cancelled = true;
+      prep.child?.kill('SIGTERM');
+      this.preparing.delete(agentId);
+      this.emit(agentId, '\r\n\x1b[2m[crew] setup cancelled\x1b[0m\r\n');
+      this.publish(agentId);
+    }
     const l = this.live.get(agentId);
     if (!l) return Promise.resolve();
     l.stopping = true;
@@ -235,8 +429,15 @@ export class AgentManager {
     });
   }
 
+  /** Stops everything for good (Hub shutdown). */
+  async shutdown() {
+    this.closing = true;
+    clearInterval(this.branchTimer);
+    await this.stopAll();
+  }
+
   async stopAll(projectId?: string) {
-    const ids = [...this.live.keys()].filter((id) => !projectId || this.db.getAgent(id)?.projectId === projectId);
+    const ids = [...new Set([...this.live.keys(), ...this.preparing.keys()])].filter((id) => !projectId || this.db.getAgent(id)?.projectId === projectId);
     await Promise.all(ids.map((id) => this.stop(id)));
     return ids.length;
   }
@@ -267,7 +468,49 @@ export class AgentManager {
     l.status = status;
     l.statusDetail = detail;
     this.publish(agentId);
+    if (status === 'idle' && l.pendingSwitch) return this.performSwitch(agentId);
     if (status === 'idle' && l.pendingNudge) this.nudge(agentId);
+  }
+
+  /**
+   * Restarts the agent in the worktree for its (new) current task, with
+   * `prompt` as the first message. Runs when the agent next goes idle, so the
+   * turn that requested it (e.g. jira_start) can finish cleanly.
+   */
+  scheduleSwitch(agentId: string, prompt: string) {
+    const l = this.live.get(agentId);
+    if (!l) {
+      void this.start(agentId, { initialPrompt: prompt }).catch((err) => console.error('[agents] switch start failed', err));
+      return;
+    }
+    l.pendingSwitch = prompt;
+    l.statusDetail = 'switching task after this turn';
+    this.publish(agentId);
+    if (l.status === 'idle') this.performSwitch(agentId);
+  }
+
+  hasPendingSwitch(agentId: string) {
+    return Boolean(this.live.get(agentId)?.pendingSwitch);
+  }
+
+  private performSwitch(agentId: string) {
+    const l = this.live.get(agentId);
+    if (!l?.pendingSwitch) return;
+    const prompt = l.pendingSwitch;
+    l.pendingSwitch = null;
+    l.statusDetail = 'switching task';
+    this.publish(agentId);
+    // Give Claude a moment to finish writing its transcript after the Stop hook.
+    setTimeout(async () => {
+      if (this.closing) return;
+      await this.stop(agentId);
+      try {
+        await this.start(agentId, { initialPrompt: prompt });
+      } catch (err) {
+        this.emit(agentId, `\r\n\x1b[31m[crew] couldn't switch task: ${(err as Error).message}\x1b[0m\r\n`);
+        this.publish(agentId);
+      }
+    }, 800);
   }
 
   /** SessionStart: the TUI will accept input shortly. */

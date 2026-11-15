@@ -1,0 +1,11 @@
+{
+  "name": "@crew/jira",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Thin Jira Cloud REST v3 client, plus a fake Jira server for tests.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./testing": "./src/testing/fakeJira.ts"
+  }
+}

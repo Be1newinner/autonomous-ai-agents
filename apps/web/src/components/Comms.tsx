@@ -44,9 +44,8 @@ export function Comms({ projectId, agents, messages }: { projectId: string; agen
   }
 
   return (
-    <aside className="flex h-full min-h-0 flex-col border-l border-line bg-panel">
-      <div className="flex items-center justify-between border-b border-line px-3 py-2">
-        <h2 className="text-xs font-semibold uppercase tracking-wide text-muted">Team comms</h2>
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex items-center justify-end border-b border-line px-3 py-1.5">
         <label className="flex items-center gap-1 text-[11px] text-muted">
           <input type="checkbox" checked={onlyMine} onChange={(e) => setOnlyMine(e.target.checked)} />
           Only mine
@@ -106,6 +105,6 @@ export function Comms({ projectId, agents, messages }: { projectId: string; agen
           </Button>
         </div>
       </form>
-    </aside>
+    </div>
   );
 }

@@ -6,6 +6,14 @@ import { bridge } from '@/lib/bridge';
 import { Button, ErrorText, Modal, StatusDot, inputCls } from './ui';
 
 export type ProjectWithAgents = Project & { agents: AgentView[] };
+export type View = 'agents' | 'board' | 'skills' | 'settings';
+
+const VIEWS: { key: View; label: string; icon: string }[] = [
+  { key: 'agents', label: 'Agents', icon: '▦' },
+  { key: 'board', label: 'Board', icon: '☰' },
+  { key: 'skills', label: 'Skills', icon: '✦' },
+  { key: 'settings', label: 'Settings', icon: '⚙' },
+];
 
 export function Sidebar({
   projects,
@@ -13,12 +21,20 @@ export function Sidebar({
   onSelect,
   onChanged,
   connected,
+  view,
+  onView,
+  taskCount,
+  onHide,
 }: {
   projects: ProjectWithAgents[];
   selected: string | null;
   onSelect: (id: string) => void;
   onChanged: (selectId?: string) => void;
   connected: boolean;
+  view: View;
+  onView: (v: View) => void;
+  taskCount: number;
+  onHide?: () => void;
 }) {
   const [adding, setAdding] = useState(false);
   const [path, setPath] = useState('');
@@ -50,6 +66,11 @@ export function Sidebar({
       <div className="drag flex h-11 items-center gap-2 px-3">
         <span className="text-sm font-bold tracking-tight">Crew</span>
         <span className={`ml-auto h-2 w-2 rounded-full ${connected ? 'bg-emerald-400' : 'bg-red-500 animate-pulse'}`} title={connected ? 'Connected to Hub' : 'Hub disconnected'} />
+        {onHide && (
+          <button className="no-drag text-xs text-muted hover:text-fg" onClick={onHide} title="Hide the sidebar">
+            «
+          </button>
+        )}
       </div>
       <div className="flex items-center justify-between px-3 pb-1 pt-2">
         <span className="text-[11px] font-semibold uppercase tracking-wide text-muted">Projects</span>
@@ -69,12 +90,33 @@ export function Sidebar({
               <div className="truncate font-medium">{p.name}</div>
               <div className="truncate text-[11px] text-muted">{p.repoPath}</div>
             </button>
+            {p.id === selected && (
+              <div className="mb-1 ml-3 mt-0.5 space-y-0.5 border-l border-line pl-2">
+                {VIEWS.map((v) => (
+                  <button
+                    key={v.key}
+                    onClick={() => onView(v.key)}
+                    className={`flex w-full items-center gap-2 rounded px-1.5 py-1 text-left text-xs ${view === v.key ? 'bg-violet-600/25 text-fg' : 'text-fg/70 hover:bg-white/5'}`}
+                  >
+                    <span className="w-3 text-center text-muted">{v.icon}</span>
+                    {v.label}
+                    {v.key === 'agents' && <span className="ml-auto text-[10px] text-muted">{p.agents.length}</span>}
+                    {v.key === 'board' && taskCount > 0 && <span className="ml-auto text-[10px] text-muted">{taskCount}</span>}
+                  </button>
+                ))}
+              </div>
+            )}
             {p.id === selected && p.agents.length > 0 && (
-              <ul className="mb-1 ml-3 mt-0.5 space-y-0.5 border-l border-line pl-2">
+              <ul className="mb-1 ml-3 mt-1 space-y-0.5 border-l border-line pl-2">
                 {p.agents.map((a) => (
                   <li key={a.id} className="flex items-center gap-1.5 text-xs text-fg/80">
                     <StatusDot status={a.status} />
-                    <span style={{ color: a.color }}>@{a.handle}</span>
+                    <span style={{ color: a.color }}>{a.isLead ? 'Project Manager' : `@${a.handle}`}</span>
+                    {a.branch && (
+                      <span className="truncate font-mono text-[10px] text-muted" title={`On branch ${a.branch}`}>
+                        ⎇ {a.branch}
+                      </span>
+                    )}
                     {a.unread > 0 && <span className="ml-auto text-[10px] text-violet-300">{a.unread}</span>}
                   </li>
                 ))}

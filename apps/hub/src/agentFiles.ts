@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Agent, Project } from '@crew/shared/types';
+import type { Agent, Project, SkillInfo } from '@crew/shared/types';
 import { crewHome, paths } from '@crew/shared';
 import { REPO_ROOT } from './config.ts';
 
@@ -30,7 +30,8 @@ export interface AgentFiles {
 export function writeAgentFiles(
   project: Project,
   agent: Agent,
-  wt: { path: string; branch: string; taskKey: string },
+  wt: { path: string; branch: string; taskKey: string; startedFrom: string },
+  allSkills: SkillInfo[],
 ): AgentFiles {
   const dir = paths.agentDir(agent.id);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -58,26 +59,91 @@ export function writeAgentFiles(
   ];
   const settings = join(dir, 'settings.json');
   // The crew tools are scoped by the Hub to this agent, so they don't need a prompt each time.
-  const allow = ['mcp__crew'];
-  writeFileSync(settings, JSON.stringify({ hooks, permissions: { allow, deny } }, null, 2));
+  // The agent's chosen skills are pre-approved too.
+  const known = new Set(allSkills.map((s) => s.name));
+  const selected = agent.skills.filter((s) => known.has(s) || !s.includes(':'));
+  const allow = ['mcp__crew', ...selected.map((s) => `Skill(${s})`)];
+  // Changing a skill changes how every future session behaves, so always ask the human first,
+  // even in auto-accept modes. (Bash can still bypass this; see README §9.)
+  const ask = ['Edit', 'Write'].flatMap((tool) => [
+    `${tool}(./.claude/skills/**)`,
+    `${tool}(~/.claude/skills/**)`,
+    `${tool}(~/.claude/plugins/**)`,
+  ]);
+  // "Only selected skills": hide every other skill from this agent.
+  const skillOverrides = agent.onlySelectedSkills
+    ? Object.fromEntries(allSkills.filter((s) => !selected.includes(s.name)).map((s) => [s.name, 'off']))
+    : undefined;
+  writeFileSync(
+    settings,
+    JSON.stringify({ hooks, permissions: { allow, ask, deny }, ...(skillOverrides ? { skillOverrides } : {}) }, null, 2),
+  );
 
   const workerTpl = readFileSync(join(REPO_ROOT, 'personas/worker.md'), 'utf8');
   const leadTpl = agent.isLead ? readFileSync(join(REPO_ROOT, 'personas/lead.md'), 'utf8') : '';
   const systemPrompt = fill(workerTpl, {
     handle: agent.handle,
-    role: agent.isLead ? `lead (${agent.role})` : agent.role,
+    role: agent.isLead ? 'Project Manager' : agent.role,
     project: project.name,
     worktree: wt.path,
     branch: wt.branch,
-    baseBranch: project.baseBranch,
+    baseBranch: wt.startedFrom,
     task: wt.taskKey.startsWith('local-') ? 'none assigned yet; wait for the human or the Lead' : wt.taskKey,
     portBase: String(agent.portBase),
     portEnd: String(agent.portBase + 9),
     crewHome: home,
     lead: leadTpl,
+    skills: skillsSection(agent, allSkills),
+    jira: jiraSection(project, agent),
     notes: agent.personaNotes ? `## Notes from the human\n${agent.personaNotes}\n` : '',
   });
   writeFileSync(join(dir, 'system-prompt.md'), systemPrompt);
 
   return { dir, mcpConfig, settings, systemPrompt };
+}
+
+function skillsSection(agent: Agent, all: SkillInfo[]): string {
+  const rules = [
+    '## Skills',
+    "- Don't create, edit or delete Claude skills (`.claude/skills`, `~/.claude/skills`, plugins) on your own. If a skill should change, explain the change to the human with `notify_human` and wait for their go-ahead; Crew will also ask them to approve the edit.",
+  ];
+  if (!agent.skills.length) return rules.join('\n') + '\n';
+  const byName = new Map(all.map((s) => [s.name, s]));
+  rules.splice(
+    1,
+    0,
+    `Your assigned skills${agent.onlySelectedSkills ? ' (the only ones enabled for you)' : ''}. Use them whenever they fit the task:`,
+    ...agent.skills.map((n) => {
+      const d = byName.get(n)?.description;
+      return `- \`${n}\`${d ? `: ${d.slice(0, 160)}` : byName.has(n) ? '' : ' (not found on this machine)'}`;
+    }),
+  );
+  return rules.join('\n') + '\n';
+}
+
+function jiraSection(project: Project, agent: Agent): string {
+  if (!project.jira) return '';
+  const key = project.jira.projectKey;
+  if (agent.isLead) {
+    return `## Jira (project ${key}, you act as ${agent.jira?.displayName ?? project.jira.adminName})
+Tools: \`jira_backlog\`, \`jira_assign\`, \`jira_create\`, \`jira_get\`, \`jira_comment\`, \`jira_transition\`.
+- Check \`jira_backlog\` for open work, then assign each issue to the teammate whose role and skills fit best with \`jira_assign\` (only teammates with a Jira account can be assigned; \`list_agents\` shows who has one). Keep one active task per teammate unless the human says otherwise.
+- Include a short note with each assignment: goal, relevant files, acceptance criteria, who to coordinate with.
+- If an issue is too big for one agent, split it with \`jira_create\` and assign the parts.
+- Review work that reaches "In Review"; only you or the human move issues to Done.
+`;
+  }
+  if (!agent.jira) {
+    return `## Jira (project ${key})
+You don't have a Jira account connected, so you can't take Jira issues. Ask the human to connect one in your agent settings.
+`;
+  }
+  const auto = project.settings.autoPickTasks;
+  return `## Jira (project ${key}, you are ${agent.jira.displayName})
+You work only on Jira issues assigned to your account. Tools: \`jira_next_task\`, \`jira_my_tasks\`, \`jira_start\`, \`jira_get\`, \`jira_comment\`, \`jira_transition\`.
+- One issue at a time. Each issue gets its own worktree and branch; Crew restarts you there with the full ticket when you start it.
+- ${auto ? 'Crew picks your next assigned issue automatically when you start and after you finish one. If you have no current task (for example after an assignment message), call `jira_next_task`.' : 'When you have no current task, call `jira_next_task` (or `jira_my_tasks` then `jira_start`).'} End your turn right after starting an issue.
+- Keep the issue's status accurate: it's moved to In Progress when you start; post short progress notes with \`jira_comment\`.
+- When the work is committed on your branch, move the issue to "In Review" with \`jira_transition\`. Crew tells the Project Manager${auto ? ' and gives you your next issue' : ''}. Only the Project Manager or the human closes issues.
+`;
 }

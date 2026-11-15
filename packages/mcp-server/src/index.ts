@@ -109,6 +109,34 @@ server.registerTool(
 );
 
 server.registerTool(
+  'request_review',
+  {
+    description:
+      'Ask the human for a decision you need before you can continue (a design choice, an unclear requirement, a risky or irreversible change). ' +
+      'It appears in the Reviews list with your name, branch and task. Describe the question in detail, give 2–6 concrete options with pros and cons, ' +
+      'and your suggestion with reasons. The decision arrives later as a message from the human; meanwhile continue with work that does not depend on it, or end your turn.',
+    inputSchema: {
+      title: z.string().min(3).describe('Short title, e.g. "Store sessions in Redis or Postgres?"'),
+      question: z.string().min(10).describe('The decision needed, in detail: what, why it matters, what is blocked'),
+      details: z.string().optional().describe('Context: relevant files, findings, constraints, links'),
+      options: z
+        .array(
+          z.object({
+            label: z.string().describe('Short name of the option'),
+            description: z.string().optional().describe('What this option means concretely'),
+            pros: z.array(z.string()).optional(),
+            cons: z.array(z.string()).optional(),
+          }),
+        )
+        .min(2)
+        .max(6),
+      suggestion: z.string().min(3).describe('Which option you recommend, and why'),
+    },
+  },
+  async (args) => run('request_review', args),
+);
+
+server.registerTool(
   'notify_human',
   {
     description:
@@ -120,6 +148,122 @@ server.registerTool(
   },
   async (args) => run('notify_human', args),
 );
+
+// ---- Jira tools, offered according to this agent's role --------------------------
+
+interface Manifest {
+  handle: string;
+  isLead: boolean;
+  jira: boolean;
+  ownJira: boolean;
+}
+
+let manifest: Manifest | null = null;
+for (let i = 0; i < 3 && !manifest; i++) {
+  try {
+    manifest = await hubRequest<Manifest>('GET', '/internal/manifest', { headers: { 'x-crew-agent-token': token }, timeoutMs: 3000 });
+  } catch {
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}
+
+if (manifest?.jira) {
+  const key = z.string().describe('Issue key, e.g. SHOP-12');
+
+  server.registerTool(
+    'jira_get',
+    { description: 'Read a Jira issue: summary, description, status, assignee, links and recent comments.', inputSchema: { key } },
+    async (args) => run('jira_get', args, 30_000),
+  );
+  server.registerTool(
+    'jira_comment',
+    {
+      description: manifest.isLead ? 'Add a comment to a Jira issue.' : 'Add a progress comment to a Jira issue assigned to you.',
+      inputSchema: { key, body: z.string().min(1) },
+    },
+    async (args) => run('jira_comment', args, 30_000),
+  );
+  server.registerTool(
+    'jira_transition',
+    {
+      description: manifest.isLead
+        ? 'Move a Jira issue to another status, e.g. "In Review" or "Done".'
+        : 'Move a Jira issue assigned to you to another status, e.g. "In Review". Only the Lead or the human can close issues.',
+      inputSchema: { key, to: z.string().describe('Target status name, e.g. "In Review"') },
+    },
+    async (args) => run('jira_transition', args, 30_000),
+  );
+
+  if (!manifest.isLead && manifest.ownJira) {
+    server.registerTool(
+      'jira_my_tasks',
+      {
+        description: 'List open Jira issues assigned to you, highest priority first.',
+        inputSchema: { include_done: z.boolean().optional() },
+      },
+      async (args) => run('jira_my_tasks', args, 30_000),
+    );
+    server.registerTool(
+      'jira_start',
+      {
+        description:
+          'Start work on a Jira issue assigned to you: moves it to In Progress, then Crew restarts you in a fresh git worktree ' +
+          'for that issue with the full ticket. End your turn right after calling this.',
+        inputSchema: { key },
+      },
+      async (args) => run('jira_start', args, 30_000),
+    );
+    server.registerTool(
+      'jira_next_task',
+      {
+        description:
+          'Pick your next Jira issue (in-progress first, then highest priority) and start it, exactly like jira_start. ' +
+          'Use when you have no current task. End your turn right after calling this.',
+        inputSchema: {},
+      },
+      async () => run('jira_next_task', {}, 30_000),
+    );
+  }
+
+  if (manifest.isLead) {
+    server.registerTool(
+      'jira_backlog',
+      {
+        description: 'List open Jira issues in the project (or run your own JQL), with who each is assigned to.',
+        inputSchema: {
+          unassigned_only: z.boolean().optional(),
+          jql: z.string().optional().describe('Custom JQL; overrides the default query'),
+        },
+      },
+      async (args) => run('jira_backlog', args, 30_000),
+    );
+    server.registerTool(
+      'jira_assign',
+      {
+        description: 'Assign a Jira issue to a teammate (by handle, or "none" to unassign). The teammate is messaged automatically.',
+        inputSchema: {
+          key,
+          agent: z.string().describe('Teammate handle without @, or "none"'),
+          note: z.string().optional().describe('Context for the teammate: goal, files, acceptance criteria, who to talk to'),
+        },
+      },
+      async (args) => run('jira_assign', args, 30_000),
+    );
+    server.registerTool(
+      'jira_create',
+      {
+        description: 'Create a Jira issue in the project, e.g. to split a large story into agent-sized tasks.',
+        inputSchema: {
+          summary: z.string().min(3),
+          description: z.string().optional(),
+          type: z.string().optional().describe('Issue type name, default "Task"'),
+          labels: z.array(z.string()).optional(),
+        },
+      },
+      async (args) => run('jira_create', args, 30_000),
+    );
+  }
+}
 
 await server.connect(new StdioServerTransport());
 console.error(`[crew-mcp] ready for @${handle}`);

@@ -11,8 +11,11 @@
   "dependencies": {
     "@crew/db": "workspace:*",
     "@crew/git-worktrees": "workspace:*",
+    "@crew/jira": "workspace:*",
     "@crew/shared": "workspace:*",
+    "@crew/skills": "workspace:*",
     "@lydell/node-pty": "1.2.0-beta.18",
+    "@napi-rs/keyring": "^2.1.2",
     "express": "^5.3.0",
     "ws": "^8.23.0",
     "zod": "^4.6.7"

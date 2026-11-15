@@ -55,6 +55,41 @@ export async function inspectRepo(path: string): Promise<RepoInfo> {
   return { root, currentBranch, hasCommits, remotes };
 }
 
+/**
+ * The branch new work should start from: the remote's default branch
+ * (origin/HEAD), else main / master / trunk / develop, else the current branch.
+ */
+export async function defaultBaseBranch(repo: string): Promise<string | null> {
+  const head = await git(repo, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD']).catch(() => '');
+  if (head.startsWith('origin/')) return head.slice('origin/'.length);
+  const branches = await listBranches(repo);
+  for (const name of ['main', 'master', 'trunk', 'develop']) if (branches.includes(name)) return name;
+  return git(repo, ['symbolic-ref', '--quiet', '--short', 'HEAD']).catch(() => null);
+}
+
+/** Local branches plus origin's branches (without the `origin/` prefix), de-duplicated and sorted. */
+export async function listBranches(repo: string): Promise<string[]> {
+  const out = await git(repo, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes/origin']).catch(() => '');
+  const names = out
+    .split('\n')
+    .filter(Boolean)
+    .map((r) => r.replace(/^refs\/heads\//, '').replace(/^refs\/remotes\/origin\//, ''))
+    .filter((n) => n !== 'HEAD');
+  return [...new Set(names)].sort();
+}
+
+/** True if `branch` exists locally or on origin. */
+export async function branchExists(repo: string, branch: string): Promise<boolean> {
+  for (const ref of [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`]) {
+    const ok = await git(repo, ['rev-parse', '--verify', '--quiet', ref]).then(
+      () => true,
+      () => false,
+    );
+    if (ok) return true;
+  }
+  return false;
+}
+
 export async function listWorktrees(repo: string): Promise<Worktree[]> {
   const out = await git(repo, ['worktree', 'list', '--porcelain']);
   const result: Worktree[] = [];
@@ -110,12 +145,12 @@ export async function ensureWorktree(o: EnsureWorktreeOptions): Promise<EnsuredW
 
   mkdirSync(dirname(path), { recursive: true });
 
-  const branchExists = await git(info.root, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).then(
+  const agentBranchExists = await git(info.root, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).then(
     () => true,
     () => false,
   );
 
-  if (branchExists) {
+  if (agentBranchExists) {
     await git(info.root, ['worktree', 'add', path, branch]);
   } else {
     let start = o.baseBranch;
@@ -126,6 +161,12 @@ export async function ensureWorktree(o: EnsureWorktreeOptions): Promise<EnsuredW
         () => false,
       );
       if (hasRemoteBase) start = `origin/${o.baseBranch}`;
+    }
+    if (!(await branchExists(info.root, o.baseBranch))) {
+      throw new GitError(
+        `The project's base branch "${o.baseBranch}" doesn't exist (locally or on origin), so there's nothing to start this agent's branch from. ` +
+          `Pick an existing branch for this agent (its ⚙ settings → Branch), or a new default in Settings → Project.`,
+      );
     }
     await git(info.root, ['worktree', 'add', '--no-track', '-b', branch, path, start]);
   }
@@ -140,6 +181,14 @@ export async function ensureWorktree(o: EnsureWorktreeOptions): Promise<EnsuredW
 
   const head = await git(path, ['rev-parse', 'HEAD']);
   return { path, branch, head, created: true };
+}
+
+/** The branch checked out in a worktree right now, or `detached@<sha>` if none. */
+export async function currentBranch(worktreePath: string): Promise<string | null> {
+  const b = await git(worktreePath, ['symbolic-ref', '--quiet', '--short', 'HEAD']).catch(() => '');
+  if (b) return b;
+  const sha = await git(worktreePath, ['rev-parse', '--short', 'HEAD']).catch(() => '');
+  return sha ? `detached@${sha}` : null;
 }
 
 export async function isDirty(worktreePath: string): Promise<boolean> {

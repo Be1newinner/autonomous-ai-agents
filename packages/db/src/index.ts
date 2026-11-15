@@ -2,7 +2,39 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { Agent, Message, MessageKind, MessagePriority, PermissionMode, Project } from '@crew/shared/types';
+import type {
+  Agent,
+  AgentJira,
+  Message,
+  MessageKind,
+  MessagePriority,
+  PermissionMode,
+  Project,
+  ProjectJira,
+  ProjectSettings,
+  Review,
+  ReviewOption,
+  Task,
+  TaskStatusCategory,
+} from '@crew/shared/types';
+
+export const DEFAULT_PROJECT_SETTINGS: ProjectSettings = {
+  worktreeCopy: [],
+  worktreeSetup: [],
+  defaultModel: null,
+  defaultSubagentModel: null,
+  defaultPermissionMode: 'manual',
+  autoStartLead: true,
+  autoPickTasks: true,
+};
+
+function parseSettings(raw: unknown): ProjectSettings {
+  let s: Partial<ProjectSettings> = {};
+  try {
+    s = JSON.parse(String(raw ?? '{}'));
+  } catch {}
+  return { ...DEFAULT_PROJECT_SETTINGS, ...s };
+}
 import { migrations } from './migrations.ts';
 
 type Row = Record<string, unknown>;
@@ -15,6 +47,16 @@ function toProject(r: Row): Project {
     name: String(r.name),
     repoPath: String(r.repo_path),
     baseBranch: String(r.base_branch),
+    jira: r.jira_site
+      ? {
+          site: String(r.jira_site),
+          projectKey: String(r.jira_project_key),
+          adminEmail: String(r.jira_admin_email),
+          adminAccountId: String(r.jira_admin_account_id),
+          adminName: String(r.jira_admin_name ?? ''),
+        }
+      : null,
+    settings: parseSettings(r.settings),
     createdAt: String(r.created_at),
   };
 }
@@ -28,12 +70,77 @@ function toAgent(r: Row): Agent {
     isLead: Number(r.is_lead) === 1,
     color: String(r.color),
     model: r.model == null ? null : String(r.model),
+    subagentModel: r.subagent_model == null ? null : String(r.subagent_model),
     permissionMode: String(r.permission_mode) as PermissionMode,
+    skills: JSON.parse(String(r.skills ?? '[]')),
+    onlySelectedSkills: Number(r.only_selected_skills) === 1,
     personaNotes: String(r.persona_notes),
     portBase: Number(r.port_base),
     taskKey: r.task_key == null ? null : String(r.task_key),
+    jira: r.jira_account_id
+      ? { email: String(r.jira_email), accountId: String(r.jira_account_id), displayName: String(r.jira_display_name ?? '') }
+      : null,
+    baseBranch: r.base_branch == null ? null : String(r.base_branch),
+    claudeBin: r.claude_bin == null ? null : String(r.claude_bin),
+    claudeConfigDir: r.claude_config_dir == null ? null : String(r.claude_config_dir),
     createdAt: String(r.created_at),
   };
+}
+
+function toTask(r: Row): Task {
+  return {
+    projectId: String(r.project_id),
+    key: String(r.key),
+    summary: String(r.summary),
+    status: String(r.status),
+    statusCategory: String(r.status_category) as TaskStatusCategory,
+    assigneeAccountId: r.assignee_account_id == null ? null : String(r.assignee_account_id),
+    assigneeName: r.assignee_name == null ? null : String(r.assignee_name),
+    agentId: r.agent_id == null ? null : String(r.agent_id),
+    priority: r.priority == null ? null : String(r.priority),
+    issueType: r.issue_type == null ? null : String(r.issue_type),
+    labels: JSON.parse(String(r.labels ?? '[]')),
+    url: String(r.url),
+    updatedAt: String(r.updated_at),
+  };
+}
+
+export type TaskInput = Omit<Task, 'projectId' | 'agentId'>;
+
+function toReview(r: Row): Review {
+  return {
+    id: String(r.id),
+    projectId: String(r.project_id),
+    seq: Number(r.seq),
+    agentId: r.agent_id == null ? null : String(r.agent_id),
+    handle: String(r.handle),
+    branch: r.branch == null ? null : String(r.branch),
+    taskKey: r.task_key == null ? null : String(r.task_key),
+    title: String(r.title),
+    question: String(r.question),
+    details: String(r.details ?? ''),
+    options: JSON.parse(String(r.options ?? '[]')) as ReviewOption[],
+    suggestion: String(r.suggestion ?? ''),
+    status: String(r.status) as Review['status'],
+    answer: r.answer == null ? null : String(r.answer),
+    analysis: r.analysis == null ? null : String(r.analysis),
+    analysisStatus: String(r.analysis_status) as Review['analysisStatus'],
+    createdAt: String(r.created_at),
+    answeredAt: r.answered_at == null ? null : String(r.answered_at),
+  };
+}
+
+export interface NewReview {
+  projectId: string;
+  agentId: string | null;
+  handle: string;
+  branch: string | null;
+  taskKey: string | null;
+  title: string;
+  question: string;
+  details: string;
+  options: ReviewOption[];
+  suggestion: string;
 }
 
 function toMessage(r: Row): Message {
@@ -62,9 +169,33 @@ export interface NewAgent {
   role: string;
   isLead?: boolean;
   model?: string | null;
+  subagentModel?: string | null;
   permissionMode?: PermissionMode;
+  skills?: string[];
+  onlySelectedSkills?: boolean;
   personaNotes?: string;
+  claudeBin?: string | null;
+  claudeConfigDir?: string | null;
+  baseBranch?: string | null;
 }
+
+export type AgentPatch = Partial<
+  Pick<
+    Agent,
+    | 'role'
+    | 'isLead'
+    | 'model'
+    | 'subagentModel'
+    | 'permissionMode'
+    | 'skills'
+    | 'onlySelectedSkills'
+    | 'personaNotes'
+    | 'taskKey'
+    | 'claudeBin'
+    | 'claudeConfigDir'
+    | 'baseBranch'
+  >
+>;
 
 export interface NewMessage {
   projectId: string;
@@ -124,6 +255,26 @@ export class CrewDb {
     return (this.sql.prepare('SELECT * FROM projects ORDER BY created_at').all() as Row[]).map(toProject);
   }
 
+  updateProject(id: string, patch: { name?: string; baseBranch?: string; settings?: Partial<ProjectSettings> }) {
+    const p = this.getProject(id);
+    if (!p) return null;
+    const settings = { ...p.settings, ...(patch.settings ?? {}) };
+    this.sql
+      .prepare('UPDATE projects SET name = ?, base_branch = ?, settings = ? WHERE id = ?')
+      .run(patch.name ?? p.name, patch.baseBranch ?? p.baseBranch, JSON.stringify(settings), id);
+    return this.getProject(id);
+  }
+
+  setProjectJira(id: string, j: ProjectJira | null) {
+    this.sql
+      .prepare(
+        `UPDATE projects SET jira_site = ?, jira_project_key = ?, jira_admin_email = ?, jira_admin_account_id = ?, jira_admin_name = ? WHERE id = ?`,
+      )
+      .run(j?.site ?? null, j?.projectKey ?? null, j?.adminEmail ?? null, j?.adminAccountId ?? null, j?.adminName ?? null, id);
+    if (!j) this.sql.prepare('DELETE FROM tasks WHERE project_id = ?').run(id);
+    return this.getProject(id);
+  }
+
   deleteProject(id: string) {
     this.sql.prepare('DELETE FROM projects WHERE id = ?').run(id);
   }
@@ -139,8 +290,9 @@ export class CrewDb {
     const portBase = maxPort.m == null ? PORT_START : maxPort.m + PORTS_PER_AGENT;
     this.sql
       .prepare(
-        `INSERT INTO agents (id, project_id, handle, role, is_lead, color, model, permission_mode, persona_notes, port_base, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO agents (id, project_id, handle, role, is_lead, color, model, subagent_model, permission_mode, skills,
+                             only_selected_skills, persona_notes, port_base, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -150,11 +302,17 @@ export class CrewDb {
         a.isLead ? 1 : 0,
         color,
         a.model ?? null,
+        a.subagentModel ?? null,
         a.permissionMode ?? 'manual',
+        JSON.stringify(a.skills ?? []),
+        a.onlySelectedSkills ? 1 : 0,
         a.personaNotes ?? '',
         portBase,
         now(),
       );
+    if (a.claudeBin || a.claudeConfigDir || a.baseBranch) {
+      this.updateAgent(id, { claudeBin: a.claudeBin ?? null, claudeConfigDir: a.claudeConfigDir ?? null, baseBranch: a.baseBranch ?? null });
+    }
     return this.getAgent(id)!;
   }
 
@@ -176,23 +334,42 @@ export class CrewDb {
     );
   }
 
-  updateAgent(id: string, patch: Partial<Pick<Agent, 'role' | 'model' | 'permissionMode' | 'personaNotes' | 'taskKey'>>) {
+  updateAgent(id: string, patch: AgentPatch) {
     const cols: Record<string, string> = {
       role: 'role',
+      isLead: 'is_lead',
       model: 'model',
+      subagentModel: 'subagent_model',
       permissionMode: 'permission_mode',
+      skills: 'skills',
+      onlySelectedSkills: 'only_selected_skills',
       personaNotes: 'persona_notes',
       taskKey: 'task_key',
+      claudeBin: 'claude_bin',
+      claudeConfigDir: 'claude_config_dir',
+      baseBranch: 'base_branch',
     };
     const sets: string[] = [];
-    const vals: (string | null)[] = [];
+    const vals: (string | number | null)[] = [];
     for (const [k, v] of Object.entries(patch)) {
       if (!(k in cols) || v === undefined) continue;
       sets.push(`${cols[k]} = ?`);
-      vals.push(v as string | null);
+      vals.push(typeof v === 'boolean' ? (v ? 1 : 0) : Array.isArray(v) ? JSON.stringify(v) : (v as string | null));
     }
     if (sets.length) this.sql.prepare(`UPDATE agents SET ${sets.join(', ')} WHERE id = ?`).run(...vals, id);
     return this.getAgent(id);
+  }
+
+  setAgentJira(id: string, j: AgentJira | null) {
+    this.sql
+      .prepare('UPDATE agents SET jira_email = ?, jira_account_id = ?, jira_display_name = ? WHERE id = ?')
+      .run(j?.email ?? null, j?.accountId ?? null, j?.displayName ?? null, id);
+    return this.getAgent(id);
+  }
+
+  agentByJiraAccount(projectId: string, accountId: string): Agent | null {
+    const r = this.sql.prepare('SELECT * FROM agents WHERE project_id = ? AND jira_account_id = ?').get(projectId, accountId) as Row | undefined;
+    return r ? toAgent(r) : null;
   }
 
   deleteAgent(id: string) {
@@ -217,6 +394,18 @@ export class CrewDb {
 
   endSession(id: string, exitCode: number | null) {
     this.sql.prepare('UPDATE sessions SET ended_at = ?, exit_code = ? WHERE id = ?').run(now(), exitCode, id);
+  }
+
+  /** Most recent session of this agent in this worktree, so a task resumes its own conversation. */
+  lastSessionInWorktree(agentId: string, worktreePath: string) {
+    const r = this.sql
+      .prepare('SELECT * FROM sessions WHERE agent_id = ? AND worktree_path = ? ORDER BY started_at DESC LIMIT 1')
+      .get(agentId, worktreePath) as Row | undefined;
+    if (!r) return null;
+    return {
+      claudeSessionId: String(r.claude_session_id),
+      transcriptPath: r.transcript_path == null ? null : String(r.transcript_path),
+    };
   }
 
   lastSession(agentId: string) {
@@ -312,6 +501,111 @@ export class CrewDb {
       | Row
       | undefined;
     return r ? toMessage(r) : null;
+  }
+
+  // ---- tasks (Jira cache) ----------------------------------------------------
+
+  /**
+   * Replaces the cached issues for a project. Returns the previous assignee of
+   * each key so the caller can spot assignments made directly in Jira.
+   */
+  replaceTasks(projectId: string, tasks: TaskInput[]): Map<string, string | null> {
+    const before = new Map<string, string | null>();
+    for (const r of this.sql.prepare('SELECT key, assignee_account_id FROM tasks WHERE project_id = ?').all(projectId) as Row[]) {
+      before.set(String(r.key), r.assignee_account_id == null ? null : String(r.assignee_account_id));
+    }
+    const ins = this.sql.prepare(
+      `INSERT INTO tasks (project_id, key, summary, status, status_category, assignee_account_id, assignee_name, priority, issue_type, labels, url, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    this.sql.exec('BEGIN');
+    try {
+      this.sql.prepare('DELETE FROM tasks WHERE project_id = ?').run(projectId);
+      for (const t of tasks) {
+        ins.run(projectId, t.key, t.summary, t.status, t.statusCategory, t.assigneeAccountId, t.assigneeName, t.priority, t.issueType, JSON.stringify(t.labels), t.url, t.updatedAt);
+      }
+      this.sql.exec('COMMIT');
+    } catch (err) {
+      this.sql.exec('ROLLBACK');
+      throw err;
+    }
+    return before;
+  }
+
+  /** Updates one cached issue after Crew changes it, without waiting for the next sync. */
+  patchTask(projectId: string, key: string, patch: Partial<Pick<Task, 'status' | 'statusCategory' | 'assigneeAccountId' | 'assigneeName'>>) {
+    const cols: Record<string, string> = {
+      status: 'status',
+      statusCategory: 'status_category',
+      assigneeAccountId: 'assignee_account_id',
+      assigneeName: 'assignee_name',
+    };
+    const sets: string[] = [];
+    const vals: (string | null)[] = [];
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === undefined) continue;
+      sets.push(`${cols[k]} = ?`);
+      vals.push(v as string | null);
+    }
+    if (sets.length) this.sql.prepare(`UPDATE tasks SET ${sets.join(', ')} WHERE project_id = ? AND key = ?`).run(...vals, projectId, key);
+  }
+
+  listTasks(projectId: string): Task[] {
+    const rows = this.sql
+      .prepare(
+        `SELECT t.*, a.id AS agent_id FROM tasks t
+         LEFT JOIN agents a ON a.project_id = t.project_id AND a.jira_account_id = t.assignee_account_id
+         WHERE t.project_id = ? ORDER BY t.updated_at DESC`,
+      )
+      .all(projectId) as Row[];
+    return rows.map(toTask);
+  }
+
+  // ---- reviews -------------------------------------------------------------
+
+  addReview(r: NewReview): Review {
+    const id = randomUUID();
+    const { n } = this.sql.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS n FROM reviews WHERE project_id = ?').get(r.projectId) as { n: number };
+    this.sql
+      .prepare(
+        `INSERT INTO reviews (id, project_id, seq, agent_id, handle, branch, task_key, title, question, details, options, suggestion, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, r.projectId, Number(n), r.agentId, r.handle, r.branch, r.taskKey, r.title, r.question, r.details, JSON.stringify(r.options), r.suggestion, now());
+    return this.getReview(id)!;
+  }
+
+  getReview(id: string): Review | null {
+    const r = this.sql.prepare('SELECT * FROM reviews WHERE id = ?').get(id) as Row | undefined;
+    return r ? toReview(r) : null;
+  }
+
+  listReviews(projectId: string): Review[] {
+    return (this.sql.prepare('SELECT * FROM reviews WHERE project_id = ? ORDER BY created_at DESC LIMIT 200').all(projectId) as Row[]).map(toReview);
+  }
+
+  updateReview(id: string, patch: Partial<Pick<Review, 'status' | 'answer' | 'analysis' | 'analysisStatus'>>) {
+    const cols: Record<string, string> = { status: 'status', answer: 'answer', analysis: 'analysis', analysisStatus: 'analysis_status' };
+    const sets: string[] = [];
+    const vals: (string | null)[] = [];
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === undefined) continue;
+      sets.push(`${cols[k]} = ?`);
+      vals.push(v as string | null);
+    }
+    if (patch.status && patch.status !== 'open') {
+      sets.push('answered_at = ?');
+      vals.push(now());
+    }
+    if (sets.length) this.sql.prepare(`UPDATE reviews SET ${sets.join(', ')} WHERE id = ?`).run(...vals, id);
+    return this.getReview(id);
+  }
+
+  /** Deletes a project's messages, reviews and cached Jira tasks (for "reset"). */
+  clearProjectHistory(projectId: string) {
+    this.sql.prepare('DELETE FROM messages WHERE project_id = ?').run(projectId);
+    this.sql.prepare('DELETE FROM reviews WHERE project_id = ?').run(projectId);
+    this.sql.prepare('DELETE FROM tasks WHERE project_id = ?').run(projectId);
   }
 
   // ---- audit ---------------------------------------------------------------

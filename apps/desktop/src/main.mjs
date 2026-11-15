@@ -11,18 +11,21 @@ import { app, BrowserWindow, Notification, dialog, ipcMain, net, protocol, shell
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, normalize, resolve, sep } from 'node:path';
+import { basename, dirname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(here, '../../..');
 const CREW_HOME = process.env.CREW_HOME ?? join(homedir(), '.crew');
-const HUB_PORT = Number(process.env.CREW_HUB_PORT ?? 4317);
+// Keep in sync with HUB_DEFAULT_PORT / WEB_DEFAULT_PORT / HUB_APP_ID in packages/shared/src/types.ts.
+const HUB_PORT = Number(process.env.CREW_HUB_PORT ?? 34596);
+const WEB_PORT = Number(process.env.CREW_WEB_PORT ?? 34597);
+const HUB_APP_ID = 'crew-hub';
 const HUB_URL = `http://127.0.0.1:${HUB_PORT}`;
 const WEB_OUT = join(REPO_ROOT, 'apps/web/out');
 // CREW_WEB_URL=static loads the built UI (apps/web/out) even in development.
 const DEV_URL =
-  process.env.CREW_WEB_URL === 'static' ? null : (process.env.CREW_WEB_URL ?? (app.isPackaged ? null : 'http://127.0.0.1:3000'));
+  process.env.CREW_WEB_URL === 'static' ? null : (process.env.CREW_WEB_URL ?? (app.isPackaged ? null : `http://127.0.0.1:${WEB_PORT}`));
 
 /** @type {import('node:child_process').ChildProcess | null} */
 let hubProc = null;
@@ -30,6 +33,8 @@ let hubProc = null;
 let win = null;
 
 app.setName('Crew');
+// Separate Electron profile, e.g. to run a second Crew (other CREW_HOME / port) next to your main one.
+if (process.env.CREW_USER_DATA) app.setPath('userData', process.env.CREW_USER_DATA);
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
@@ -37,17 +42,25 @@ protocol.registerSchemesAsPrivileged([
 
 // ---- Hub ----------------------------------------------------------------------
 
-async function hubIsUp() {
+/** 'crew' if a Crew Hub answers on the port, 'other' if something else holds it, 'free' if nothing answers. */
+async function probeHub() {
   try {
     const res = await fetch(`${HUB_URL}/health`, { signal: AbortSignal.timeout(800) });
-    return res.ok;
-  } catch {
-    return false;
+    const body = await res.json().catch(() => null);
+    return body?.app === HUB_APP_ID ? 'crew' : 'other';
+  } catch (err) {
+    // Connection refused: nothing is listening. Anything else (e.g. a non-HTTP server) means the port is taken.
+    return err?.cause?.code === 'ECONNREFUSED' ? 'free' : 'other';
   }
 }
+const hubIsUp = async () => (await probeHub()) === 'crew';
 
 async function ensureHub() {
-  if (await hubIsUp()) return { started: false };
+  const state = await probeHub();
+  if (state === 'crew') return { started: false };
+  if (state === 'other') {
+    throw new Error(`Port ${HUB_PORT} is used by another program, not Crew. Set CREW_HUB_PORT to a free port and restart Crew.`);
+  }
   mkdirSync(CREW_HOME, { recursive: true });
   const log = openSync(join(CREW_HOME, 'hub.log'), 'a');
   // Run the Hub with the system Node (not Electron's), so native modules and
@@ -183,16 +196,19 @@ function registerIpc() {
     n.show();
   });
 
-  const insideCrew = (p) => typeof p === 'string' && resolve(p).startsWith(join(CREW_HOME, 'worktrees') + sep);
+  // The UI may open agent worktrees, plus skill definitions and a project's crew.json for viewing.
+  const insideCrew = (p) =>
+    typeof p === 'string' &&
+    (resolve(p).startsWith(join(CREW_HOME, 'worktrees') + sep) || ['SKILL.md', 'crew.json'].includes(basename(resolve(p))));
 
   ipcMain.handle('crew:open-path', async (e, p) => {
-    if (!fromUi(e) || !insideCrew(p)) return 'Only agent worktrees can be opened';
+    if (!fromUi(e) || !insideCrew(p)) return 'Only agent worktrees, skills and crew.json can be opened';
     return shell.openPath(p);
   });
 
   // Opens a worktree in the user's editor: $CREW_EDITOR, else VS Code, else the file manager.
   ipcMain.handle('crew:open-in-editor', async (e, p) => {
-    if (!fromUi(e) || !insideCrew(p)) return 'Only agent worktrees can be opened';
+    if (!fromUi(e) || !insideCrew(p)) return 'Only agent worktrees, skills and crew.json can be opened';
     const editor = process.env.CREW_EDITOR ?? 'code';
     return new Promise((resolveOpen) => {
       const child = spawn(editor, [p], { detached: true, stdio: 'ignore' });

@@ -6,8 +6,11 @@ import type { CrewDb } from '@crew/db';
 import type { Agent } from '@crew/shared/types';
 import { HttpError, type AgentManager } from '../agents.ts';
 import { formatForAgent, isInterrupting, HUMAN, type Messaging } from '../messaging.ts';
+import { JiraError } from '@crew/jira';
 
-export function internalRouter(db: CrewDb, agents: AgentManager, messaging: Messaging): Router {
+type ToolFn = (a: Agent, body: unknown) => Promise<string> | string;
+
+export function internalRouter(db: CrewDb, agents: AgentManager, messaging: Messaging, extraTools: Record<string, ToolFn> = {}): Router {
   const r = Router();
 
   r.use((req: Request, res: Response, next: NextFunction) => {
@@ -17,15 +20,26 @@ export function internalRouter(db: CrewDb, agents: AgentManager, messaging: Mess
     next();
   });
 
+  /** Which tools the crew MCP server should offer this agent. */
+  r.get('/manifest', (_req, res) => {
+    const a = res.locals.agent as Agent;
+    const p = db.getProject(a.projectId)!;
+    res.json({ handle: a.handle, isLead: a.isLead, jira: Boolean(p.jira), ownJira: Boolean(a.jira) });
+  });
+
   // ---- MCP tools -------------------------------------------------------------
 
-  const tools: Record<string, (a: Agent, body: unknown) => Promise<string> | string> = {
+  const tools: Record<string, ToolFn> = {
+    ...extraTools,
     list_agents: (a) => {
+      const jiraOn = Boolean(db.getProject(a.projectId)?.jira);
       const lines = agents.views(a.projectId).map((v) => {
         const me = v.id === a.id ? ', you' : '';
         const lead = v.isLead ? 'lead, ' : '';
         const task = v.taskKey ?? 'no task';
-        return `@${v.handle} (${lead}${v.role}${me}): ${v.status}${v.statusDetail ? ` (${v.statusDetail})` : ''}, task ${task}`;
+        const skills = v.skills.length ? `; skills: ${v.skills.join(', ')}` : '';
+        const jira = jiraOn ? (v.jira || v.isLead ? '; has Jira' : '; no Jira account') : '';
+        return `@${v.handle} (${lead}${v.role}${me}): ${v.status}${v.statusDetail ? ` (${v.statusDetail})` : ''}, task ${task}${jira}${skills}`;
       });
       return `${lines.join('\n')}\n@human: the person running Crew`;
     },
@@ -79,10 +93,14 @@ export function internalRouter(db: CrewDb, agents: AgentManager, messaging: Mess
   r.post('/mcp/:tool', async (req, res) => {
     const fn = tools[String(req.params.tool)];
     if (!fn) return res.status(404).json({ error: `Unknown tool ${req.params.tool}` });
+    const a = res.locals.agent as Agent;
+    // A tool call means the agent is mid-turn, whatever the last hook said.
+    if (agents.status(a.id) === 'idle') agents.setStatus(a.id, 'working');
     try {
-      res.json({ text: await fn(res.locals.agent as Agent, req.body) });
+      res.json({ text: await fn(a, req.body) });
     } catch (err) {
       if (err instanceof z.ZodError) return res.status(400).json({ error: z.prettifyError(err) });
+      if (err instanceof JiraError) return res.status(err.status >= 400 ? err.status : 502).json({ error: err.message });
       throw err;
     }
   });
@@ -118,6 +136,8 @@ export function internalRouter(db: CrewDb, agents: AgentManager, messaging: Mess
       }
       case 'PostToolUse': {
         if (agents.status(a.id) !== 'waiting-on-agent') agents.setStatus(a.id, 'working');
+        // The agent may have created or switched branches.
+        if (p.tool_name === 'Bash') void agents.refreshBranch(a.id);
         const urgent = messaging.takeUnread(a, isInterrupting);
         if (urgent.length) {
           output = { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: formatForAgent(urgent) } };
@@ -131,6 +151,12 @@ export function internalRouter(db: CrewDb, agents: AgentManager, messaging: Mess
         break;
       }
       case 'Stop': {
+        void agents.refreshBranch(a.id);
+        // A task switch is waiting: let the turn end; messages are delivered in the new session.
+        if (agents.hasPendingSwitch(a.id)) {
+          agents.setStatus(a.id, 'idle');
+          break;
+        }
         // Before going idle, hand over anything that arrived during the turn.
         const unread = messaging.takeUnread(a);
         if (unread.length) {

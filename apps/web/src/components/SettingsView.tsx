@@ -1,0 +1,369 @@
+'use client';
+import { useEffect, useState } from 'react';
+import { api } from '@/lib/hub';
+import { bridge } from '@/lib/bridge';
+import { MODELS, PERMISSION_MODES, type ProjectFull } from '@/lib/options';
+import { Button, ErrorText, Field, inputCls } from './ui';
+import { AgentAccountsCard } from './AgentAccountsCard';
+import type { AgentView } from '@crew/shared/types';
+
+const lines = (s: string) =>
+  s
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+/** Project settings. Everything except Jira credentials is saved to the repo's crew.json too. */
+const SECTIONS = [
+  { id: 'settings-agents', label: 'Agents' },
+  { id: 'settings-project', label: 'Project' },
+  { id: 'settings-jira', label: 'Jira' },
+  { id: 'settings-config', label: 'crew.json' },
+  { id: 'settings-reset', label: 'Reset' },
+];
+
+export function SettingsView({ project, agents, onChanged }: { project: ProjectFull; agents: AgentView[]; onChanged: () => void }) {
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto p-4">
+      <div className="mx-auto max-w-4xl space-y-4">
+        <nav className="flex gap-1">
+          {SECTIONS.map((s) => (
+            <a key={s.id} href={`#${s.id}`} className="rounded-full bg-white/5 px-3 py-1 text-xs text-muted hover:text-fg">
+              {s.label}
+            </a>
+          ))}
+        </nav>
+        <AgentAccountsCard project={project} agents={agents} />
+        <GeneralCard project={project} onChanged={onChanged} />
+        <JiraCard project={project} onChanged={onChanged} />
+        <ConfigFileCard project={project} onChanged={onChanged} />
+        <ResetCard project={project} onChanged={onChanged} />
+      </div>
+    </div>
+  );
+}
+
+function Card({ id, title, subtitle, children }: { id?: string; title: string; subtitle?: string; children: React.ReactNode }) {
+  return (
+    <section id={id} className="scroll-mt-4 rounded-lg border border-line bg-panel">
+      <header className="border-b border-line px-4 py-2.5">
+        <h2 className="text-sm font-semibold">{title}</h2>
+        {subtitle && <p className="text-[11px] text-muted">{subtitle}</p>}
+      </header>
+      <div className="space-y-3 p-4">{children}</div>
+    </section>
+  );
+}
+
+function ConfigFileCard({ project, onChanged }: { project: ProjectFull; onChanged: () => void }) {
+  const [msg, setMsg] = useState<string | null>(null);
+  const c = project.config;
+  return (
+    <Card id="settings-config" title="crew.json" subtitle="This project's Crew configuration, kept in the repository so you can commit and share it.">
+      <div className="flex items-center gap-2 text-xs">
+        <code className="truncate rounded bg-bg px-2 py-1">{c.path}</code>
+        <span className={`whitespace-nowrap ${c.error ? 'text-red-300' : 'text-emerald-300'}`}>{c.error ? 'invalid' : c.exists ? 'in sync' : 'not created yet'}</span>
+        <div className="ml-auto flex gap-1">
+          {bridge() && c.exists && (
+            <Button variant="ghost" onClick={() => bridge()!.openInEditor(c.path)}>
+              Open
+            </Button>
+          )}
+          <Button
+            onClick={() =>
+              api('POST', `/projects/${project.id}/config/reload`).then(
+                () => {
+                  setMsg('Reloaded.');
+                  onChanged();
+                },
+                (e: Error) => setMsg(e.message),
+              )
+            }
+          >
+            Reload from file
+          </Button>
+        </div>
+      </div>
+      <ErrorText>{c.error}</ErrorText>
+      <p className="text-[11px] text-muted">
+        Changes you make here and in agent settings are written to crew.json. Edits to the file (by hand, git pull, branch switch) are picked up
+        automatically. API tokens and Jira emails are never written to it.
+      </p>
+      {msg && <p className="text-xs text-muted">{msg}</p>}
+    </Card>
+  );
+}
+
+function GeneralCard({ project, onChanged }: { project: ProjectFull; onChanged: () => void }) {
+  const s = project.settings;
+  const [name, setName] = useState(project.name);
+  const [baseBranch, setBaseBranch] = useState(project.baseBranch);
+  const [defaultModel, setDefaultModel] = useState(s.defaultModel ?? '');
+  const [defaultSubagentModel, setDefaultSubagentModel] = useState(s.defaultSubagentModel ?? '');
+  const [defaultPermissionMode, setDefaultPermissionMode] = useState<string>(s.defaultPermissionMode);
+  const [autoStartLead, setAutoStartLead] = useState(s.autoStartLead);
+  const [autoPickTasks, setAutoPickTasks] = useState(s.autoPickTasks);
+  const [copy, setCopy] = useState(s.worktreeCopy.join('\n'));
+  const [setup, setSetup] = useState(s.worktreeSetup.join('\n'));
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [branches, setBranches] = useState<{ branches: string[]; suggested: string | null } | null>(null);
+
+  useEffect(() => {
+    api<{ branches: string[]; suggested: string | null }>('GET', `/projects/${project.id}/branches`).then(setBranches, () => setBranches(null));
+  }, [project.id]);
+  const baseMissing = branches !== null && !branches.branches.includes(baseBranch);
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setSaved(false);
+    try {
+      await api('PATCH', `/projects/${project.id}`, {
+        name: name.trim(),
+        baseBranch: baseBranch.trim(),
+        settings: {
+          defaultModel: defaultModel || null,
+          defaultSubagentModel: defaultSubagentModel || null,
+          defaultPermissionMode,
+          autoStartLead,
+          autoPickTasks,
+          worktreeCopy: lines(copy),
+          worktreeSetup: lines(setup),
+        },
+      });
+      setSaved(true);
+      onChanged();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  return (
+    <Card id="settings-project" title="Project" subtitle="Defaults for agents that don't set their own, and how new worktrees are prepared.">
+      <form onSubmit={save} className="space-y-3">
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Name">
+            <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} />
+          </Field>
+          <Field label="Base branch" hint="Every agent's branch starts from here. Usually your main branch.">
+            {branches ? (
+              <select className={inputCls} value={baseBranch} onChange={(e) => setBaseBranch(e.target.value)}>
+                {baseMissing && <option value={baseBranch}>{baseBranch} (no longer exists!)</option>}
+                {branches.branches.map((b) => (
+                  <option key={b} value={b}>
+                    {b}
+                    {b === branches.suggested ? ' (suggested)' : ''}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input className={inputCls} value={baseBranch} onChange={(e) => setBaseBranch(e.target.value)} />
+            )}
+            {baseMissing && <span className="mt-1 block text-[11px] text-red-300">This branch doesn't exist any more, so agents can't start. Pick another and Save.</span>}
+          </Field>
+          <Field label="Default main agent model">
+            <select className={inputCls} value={defaultModel} onChange={(e) => setDefaultModel(e.target.value)}>
+              <option value="">Claude Code default</option>
+              {MODELS.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Default subagents model">
+            <select className={inputCls} value={defaultSubagentModel} onChange={(e) => setDefaultSubagentModel(e.target.value)}>
+              <option value="">Claude Code default</option>
+              {MODELS.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Default permissions for new agents">
+            <select className={inputCls} value={defaultPermissionMode} onChange={(e) => setDefaultPermissionMode(e.target.value)}>
+              {PERMISSION_MODES.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={autoStartLead} onChange={(e) => setAutoStartLead(e.target.checked)} />
+          Start the Project Manager (main CLI) as soon as this project is opened
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={autoPickTasks} onChange={(e) => setAutoPickTasks(e.target.checked)} />
+          With Jira: developers pick their next assigned issue on their own (when started, and after finishing one)
+        </label>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Files to copy into new worktrees" hint="One path per line, relative to the repo. For untracked files like .env.local.">
+            <textarea className={`${inputCls} h-20 font-mono text-xs`} value={copy} onChange={(e) => setCopy(e.target.value)} placeholder=".env.local" />
+          </Field>
+          <Field label="Setup commands for new worktrees" hint="Run in order before Claude starts, e.g. installing dependencies.">
+            <textarea className={`${inputCls} h-20 font-mono text-xs`} value={setup} onChange={(e) => setSetup(e.target.value)} placeholder="pnpm install" />
+          </Field>
+        </div>
+        <ErrorText>{error}</ErrorText>
+        <div className="flex items-center justify-end gap-2">
+          {saved && <span className="text-xs text-emerald-300">Saved to crew.json</span>}
+          <Button type="submit" variant="primary">
+            Save
+          </Button>
+        </div>
+      </form>
+    </Card>
+  );
+}
+
+function JiraCard({ project, onChanged }: { project: ProjectFull; onChanged: () => void }) {
+  const j = project.jira;
+  const hint = project.config.jiraHint;
+  const [site, setSite] = useState(j?.site ?? hint?.site ?? '');
+  const [projectKey, setProjectKey] = useState(j?.projectKey ?? hint?.projectKey ?? '');
+  const [email, setEmail] = useState(j?.adminEmail ?? '');
+  const [token, setToken] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function connect(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    setResult(null);
+    try {
+      const r = await api<{ connectedAs: string; jiraProjectName: string }>('PUT', `/projects/${project.id}/jira`, {
+        site: site.trim(),
+        projectKey: projectKey.trim(),
+        email: email.trim(),
+        token: token.trim() || null,
+      });
+      setResult(`Connected to "${r.jiraProjectName}" as ${r.connectedAs}.`);
+      setToken('');
+      onChanged();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function disconnect() {
+    await api('DELETE', `/projects/${project.id}/jira`).then(onChanged, (e: Error) => setError(e.message));
+  }
+
+  return (
+    <Card
+      id="settings-jira"
+      title="Jira"
+      subtitle="The Lead uses this admin account to read the backlog and assign issues. Each worker connects its own Jira account in its agent settings."
+    >
+      {j && (
+        <p className="rounded-md bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+          Connected: project <b>{j.projectKey}</b> on {j.site.replace(/^https?:\/\//, '')} as <b>{j.adminName}</b>.
+        </p>
+      )}
+      {!j && hint && <p className="text-xs text-muted">Site and project key were filled in from crew.json. Add the admin account to connect.</p>}
+      <form onSubmit={connect} className="space-y-3">
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Jira site">
+            <input className={inputCls} placeholder="acme.atlassian.net" value={site} onChange={(e) => setSite(e.target.value)} />
+          </Field>
+          <Field label="Project key">
+            <input className={inputCls} placeholder="SHOP" value={projectKey} onChange={(e) => setProjectKey(e.target.value)} />
+          </Field>
+          <Field label="Admin account email">
+            <input className={inputCls} placeholder="lead-bot@company.com" value={email} onChange={(e) => setEmail(e.target.value)} />
+          </Field>
+          <Field label="Admin API token" hint={j ? 'Leave empty to keep the saved token.' : 'Stored in your OS keychain, never in crew.json.'}>
+            <input className={inputCls} type="password" value={token} onChange={(e) => setToken(e.target.value)} />
+          </Field>
+        </div>
+        <ErrorText>{error}</ErrorText>
+        {result && <p className="text-xs text-emerald-300">{result}</p>}
+        <div className="flex justify-end gap-2">
+          {j && (
+            <Button type="button" variant="danger" onClick={disconnect}>
+              Disconnect
+            </Button>
+          )}
+          <Button type="submit" variant="primary" disabled={busy || !site || !projectKey || !email || (!j && !token)}>
+            {busy ? 'Checking…' : j ? 'Update' : 'Connect'}
+          </Button>
+        </div>
+      </form>
+    </Card>
+  );
+}
+
+/** Resets Crew's configuration for this project. Never touches code: worktrees and branches stay. */
+function ResetCard({ project, onChanged }: { project: ProjectFull; onChanged: () => void }) {
+  const [what, setWhat] = useState({ settings: true, agents: false, jira: false, history: false, layout: true });
+  const [confirm, setConfirm] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  const any = what.settings || what.agents || what.jira || what.history || what.layout;
+
+  const box = (k: keyof typeof what, label: string, hint: string) => (
+    <label className="flex items-start gap-2 text-sm">
+      <input type="checkbox" className="mt-1" checked={what[k]} onChange={(e) => setWhat((w) => ({ ...w, [k]: e.target.checked }))} />
+      <span>
+        {label}
+        <span className="block text-[11px] text-muted">{hint}</span>
+      </span>
+    </label>
+  );
+
+  async function reset() {
+    setBusy(true);
+    setError(null);
+    setDone(null);
+    try {
+      const { layout, ...server } = what;
+      if (server.settings || server.agents || server.jira || server.history) await api('POST', `/projects/${project.id}/reset`, server);
+      if (layout) {
+        try {
+          localStorage.removeItem(`crew.layout.${project.id}`);
+          localStorage.removeItem('crew.pmHeightPct');
+        } catch {}
+      }
+      setConfirm('');
+      setDone(layout ? 'Reset done. Reloading the window layout…' : 'Reset done.');
+      onChanged();
+      if (layout) setTimeout(() => window.location.reload(), 800);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card id="settings-reset" title="Reset settings" subtitle="Start this project's Crew configuration over. Your code is never touched: agent worktrees and git branches stay on disk.">
+      <div className="space-y-2">
+        {box('settings', 'Project settings', 'Default models, permissions, auto-start, auto-pick, worktree files and setup commands. Base branch is detected again.')}
+        {box('agents', 'Agents', 'Stops and removes every agent (their Claude Code, Jira and branch choices too), then creates a fresh Project Manager.')}
+        {box('jira', 'Jira connection', "Disconnects Jira for the project and every agent's Jira account. Tokens are deleted from the keychain.")}
+        {box('history', 'History', 'Team comms messages, reviews and the cached Jira board.')}
+        {box('layout', 'Window layout', 'Pane order, sizes and hidden panes in this window.')}
+      </div>
+      <p className="text-[11px] text-muted">crew.json in the repo is rewritten to match.</p>
+      <Field label={`Type the project name (${project.name}) to confirm`}>
+        <input className={inputCls} value={confirm} onChange={(e) => setConfirm(e.target.value)} placeholder={project.name} />
+      </Field>
+      <ErrorText>{error}</ErrorText>
+      {done && <p className="text-xs text-emerald-300">{done}</p>}
+      <div className="flex justify-end">
+        <Button variant="danger" disabled={busy || !any || confirm.trim() !== project.name} onClick={reset}>
+          {busy ? 'Resetting…' : 'Reset selected'}
+        </Button>
+      </div>
+    </Card>
+  );
+}

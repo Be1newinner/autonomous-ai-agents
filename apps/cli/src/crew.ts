@@ -4,7 +4,7 @@
 // crew stop-all                   kill switch for every project
 // crew url                        browser URL for the UI, including the token
 import { readFileSync } from 'node:fs';
-import { hubRequest, paths, readHubInfo, type AgentView, type Project } from '@crew/shared';
+import { WEB_DEFAULT_PORT, hubRequest, paths, readHubInfo, type AgentView, type Project } from '@crew/shared';
 
 type P = Project & { agents: AgentView[] };
 
@@ -67,7 +67,7 @@ try {
     }
     case 'url': {
       const hub = readHubInfo().url;
-      console.log(`http://127.0.0.1:3000/#token=${encodeURIComponent(token())}&hub=${encodeURIComponent(hub)}`);
+      console.log(`http://127.0.0.1:${process.env.CREW_WEB_PORT ?? WEB_DEFAULT_PORT}/#token=${encodeURIComponent(token())}&hub=${encodeURIComponent(hub)}`);
       break;
     }
     default:

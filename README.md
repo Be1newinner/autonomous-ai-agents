@@ -4,9 +4,25 @@
 
 ## Status
 
-**Working today (v0.1):** Electron desktop app with the Next.js UI inside it, an Express Hub, named agents that each run a real interactive `claude` in their own git worktree, live terminals, agent-to-agent messaging (`send_message`, `ask`/`reply`, `broadcast`, `read_inbox`, `notify_human`), status from Claude Code hooks, resume after restart, a team comms panel, worktree diffs, a conflict radar, a kill switch and a `crew` CLI. That covers M0, M1 and most of M2 in the [roadmap](#12-roadmap).
+**Working today (v0.2):**
+- **Desktop app:** Electron with the Next.js UI inside it, and an Express Hub.
+- **A Project Manager per project:** every project gets a **Project Manager** (`@project-manager`, the Lead), the project's main CLI. It's docked at the bottom of the agents view, starts when you open the project, manages tasks and delegates them to developers through Jira or by message.
+- **Branches:** picking a branch per agent is optional. By default a developer's working branch is created from the **Project Manager's branch**. If the project's default branch disappears, Crew falls back to the repo's main branch. Agents can create their own branches (`git switch -c`), and the branch each agent is on is shown live next to its name.
+- **Reviews:** when an agent needs your decision to continue, it calls `request_review` with a detailed question, options (pros/cons) and its suggestion. Crew adds the developer, branch and task. The right panel's **Reviews** tab lists them. **Check in detail** runs the Project Manager's AI (same Claude Code install, account and model) read-only in that developer's worktree. Your answer goes to the developer through **Team comms**.
+- **Layout:** resize, reorder (drag a pane's header) and hide any agent pane. Collapse or resize the Project Manager panel, the sidebar and the right panel. The layout is remembered per project.
+- **Reset settings** (Settings → Reset): reset project settings, agents, the Jira connection, history and/or the window layout. Code, worktrees and branches are never touched.
+- **Per-agent Claude Code:** each agent can run a different Claude Code **installation**. Crew finds them on your `PATH`, in the native installer's `versions/` folder, nvm, Homebrew and similar, or you give a path. Each agent can also have its own **Claude config folder** (`CLAUDE_CONFIG_DIR`), meaning a separate Claude login/account, settings and skills. These are stored only on this machine, never in `crew.json`.
+- **Per-agent Jira accounts:** every agent, the Project Manager included, can have its own Jira account and API token (connect, change token, disconnect in its ⚙ settings). The Project Manager falls back to the project's admin account when it has none.
+- **Jira work loop:** with Jira connected, each developer must have its **own Jira account** before it can start. It works only on issues assigned to that account and keeps their status up to date. It picks its next open issue on its own: when started, and right after moving one to review. The Project Manager is told when work reaches review and when a developer is free.
+- **Agents:** named workers, each running a real interactive `claude` in its own git worktree. Each has a role (frontend, backend, full-stack, QA… or your own), a **main agent model** and a **subagents model**, and its own **Claude skills**.
+- **Skills:** a list of every Claude skill available to the project (repo, `~/.claude`, synced from claude.ai, plugins). You can give an agent only its selected skills. Agents need your approval before editing skill files.
+- **`crew.json` in each repo:** the team and project settings, two-way synced with the UI.
+- **Jira:** the Lead uses an admin token; each worker has its own account. Includes a Board, assignment by the Lead or by you, `jira_start` switching an agent into the task's worktree with the ticket, and sync every 60 seconds.
+- **Messaging and controls:** agent-to-agent messaging (`send_message`, `ask`/`reply`, `broadcast`, `read_inbox`, `notify_human`), status from Claude Code hooks, resume after restart, worktree setup commands, diffs, a conflict radar, a kill switch and a `crew` CLI.
 
-**Not built yet:** Jira, the Lead's dispatch tools, per-agent browsers, budgets and PR creation.
+This covers M0–M3 and most of M4 in the [roadmap](#12-roadmap).
+
+**Not built yet:** per-agent browsers, budgets, PR creation and the Lead's approval modes (`manual`/`assisted`).
 
 ## Quick start
 
@@ -19,10 +35,11 @@ pnpm dev          # starts the Hub, the Next.js dev server and the Electron wind
 
 Then in the app:
 
-1. **+ Add** a project and pick a folder that is a git repository with at least one commit.
-2. **+ Agent**: create a Lead (for example `@atlas`) and a couple of workers (`@nova` frontend, `@orion` backend).
-3. **Start** each agent. The first agent in a repository shows Claude Code's *"Do you trust this folder?"* prompt in its terminal. Answer it once; other worktrees of the same repository don't ask again.
-4. Talk to the team in **Team comms**, or click into any terminal and type to that agent directly.
+1. **+ Add** a project and pick a folder that is a git repository with at least one commit. Crew creates `crew.json` in the repo (or adopts the one already there) and a Project Manager, `@project-manager`.
+2. Selecting the project starts the Project Manager's CLI, docked at the bottom. Drag the divider above it to resize. The first time, Claude Code asks *"Do you trust this folder?"*: pick **Yes, I trust this folder** (the default is "No, exit"). It asks once per repository.
+3. **+ Agent** to add workers. Choose a role, the main agent model and the subagents model, and pick skills from the list.
+4. Tell the Project Manager what you want, in its terminal or in **Team comms**. It splits the work and delegates.
+5. For Jira: in **Settings**, connect Jira with the Project Manager's admin account. Then give each developer the Jira account you've set up for it, either when you create it or in its ⚙ settings. A developer with no Jira account can't start. Assign issues (or let the Project Manager do it): developers pick them up on their own. To hand the Project Manager role to another agent, open that agent's ⚙ settings and choose *Make … the Project Manager*.
 
 Other commands:
 
@@ -39,10 +56,41 @@ pnpm typecheck
 | Setting (environment variable) | Default | Purpose |
 |---|---|---|
 | `CREW_HOME` | `~/.crew` | Database, token, agent files and worktrees |
-| `CREW_HUB_PORT` | `4317` | Hub port (always bound to 127.0.0.1) |
+| `CREW_HUB_PORT` | `34596` | Hub port (always bound to 127.0.0.1) |
+| `CREW_WEB_PORT` | `34597` | Next.js dev server port (development only) |
 | `CREW_CLAUDE_BIN` | `claude` | Claude Code executable |
 | `CREW_EDITOR` | `code` | Editor used by the **Open** button |
-| `CREW_WEB_URL` | `http://127.0.0.1:3000` | UI the Electron window loads in development (`static` loads `apps/web/out`) |
+| `CREW_WEB_URL` | `http://127.0.0.1:34597` | UI the Electron window loads in development (`static` loads `apps/web/out`) |
+| `CREW_USER_DATA` | Electron's default | Separate Electron profile, to run a second Crew (other `CREW_HOME`/port) next to your main one |
+| `CREW_SECRETS` | `keyring` | Where Jira tokens are kept: `keyring` (OS keychain), `file` (`~/.crew/secrets.json`, mode 600) or `memory` |
+
+### `crew.json`
+
+Each project's repo holds its Crew configuration, so you can commit it and share it with your team. Crew writes it when you change things in the UI. It reads it again when the file changes (an edit, `git pull`, a branch switch). Agents are never deleted just because they're missing from the file. Tokens and Jira emails are never written to it.
+
+```json
+{
+  "version": 1,
+  "name": "shop-web",
+  "baseBranch": "main",
+  "worktrees": { "copy": [".env.local"], "setup": ["pnpm install"] },
+  "defaults": { "model": "sonnet", "subagentModel": "haiku", "permissionMode": "manual", "autoStartLead": true, "autoPickTasks": true },
+  "jira": { "site": "https://acme.atlassian.net", "projectKey": "SHOP" },
+  "agents": [
+    { "handle": "project-manager", "role": "project-manager", "lead": true, "model": "opus" },
+    { "handle": "nova", "role": "frontend", "skills": ["deploy", "design:accessibility-review"], "onlySelectedSkills": true },
+    { "handle": "orion", "role": "backend", "subagentModel": "sonnet", "skills": ["engineering:debug"] }
+  ]
+}
+```
+
+- **Models:** `model` is the agent's main model (`claude --model`). `subagentModel` is used for subagents the agent spawns (`CLAUDE_CODE_SUBAGENT_MODEL`). Either can be left out to use the project defaults, or Claude Code's own default.
+- **Skills:** names exactly as Claude Code uses them, e.g. `pdf`, `anthropic-skills:docx`, `engineering:debug`. Selected skills are pre-approved (`Skill(name)`) and listed in the agent's instructions. With `onlySelectedSkills`, every other skill is turned off for that agent (Claude Code's `skillOverrides`).
+- **Skill edits need you:** each agent's settings put `Edit`/`Write` on `.claude/skills`, `~/.claude/skills` and `~/.claude/plugins` behind an approval prompt. The agent is also told to propose skill changes to you first.
+
+### Tests
+
+Tests use Node's built-in runner (`node --test`), with no compile step. **New tests are written in plain JavaScript** (`*.test.js`). They can import the TypeScript source directly, because Node strips the types. Test folders are excluded from `pnpm typecheck`.
 
 **Linux note:** Electron's `chrome-sandbox` helper must be owned by root with the setuid bit. `pnpm dev` detects when it isn't, prints the one-time `sudo chown/chmod` fix, and meanwhile starts the window with `--no-sandbox`. The window only loads Crew's own UI.
 
@@ -308,7 +356,7 @@ The Lead is a Claude Code CLI with a planner persona and the admin-scoped tools.
 
 ### 4.9 Hub API (Express)
 
-The Hub runs on `127.0.0.1:4317` and the Next.js UI runs on `127.0.0.1:3000` in development. In production the Hub can serve the UI's static build itself. Every request carries the per-install token from `~/.crew/token`.
+The Hub runs on `127.0.0.1:34596` and the Next.js UI runs on `127.0.0.1:34597` in development. These uncommon ports avoid clashing with your own dev servers. Crew checks that the program on its port really is Crew (`/health` answers `"app": "crew-hub"`), and stops with a clear message if another program holds it. In production the Hub can serve the UI's static build itself. Every request carries the per-install token from `~/.crew/token`.
 
 **REST** (implemented; all need `Authorization: Bearer <token>`):
 
@@ -318,20 +366,41 @@ GET    /api/projects                         POST   /api/projects             { 
 GET    /api/projects/:id                     DELETE /api/projects/:id
 POST   /api/projects/:id/stop-all            (kill switch)
 GET    /api/projects/:id/conflicts           (files changed by more than one agent)
-POST   /api/projects/:id/agents              { handle, role, isLead?, model?, permissionMode?, personaNotes? }
-PATCH  /api/agents/:id                       { role?, model?, permissionMode?, personaNotes?, taskKey? }
+POST   /api/projects/:id/agents              { handle, role, isLead?, model?, subagentModel?, permissionMode?, skills?, jira?: { email, token } }
+PATCH  /api/agents/:id                       { role?, isLead?: true, model?, subagentModel?, permissionMode?, skills?, personaNotes?, taskKey?,
+                                               claudeBin?, claudeConfigDir? }   (Claude settings: local only, validated)
 DELETE /api/agents/:id
-POST   /api/agents/:id/start                 { fresh? }   resumes the last conversation unless fresh
+POST   /api/agents/:id/start                 { fresh? }   409 if a developer in a Jira project has no Jira account; with
+                                                          autoPickTasks it starts the developer's next assigned issue
 POST   /api/agents/:id/stop                  POST   /api/agents/:id/restart
 GET    /api/agents/:id/diff
 GET    /api/projects/:id/messages            POST   /api/projects/:id/messages  { to, body, urgent? }  (as the human)
 GET    /api/audit
+POST   /api/projects/:id/open                ensure the Lead exists and start it (called when you select a project)
+GET    /api/claude/installations             Claude Code installs found on this machine (?refresh=1 to rescan)
+GET    /api/projects/:id/branches            branches, suggested main branch, the Project Manager's branch
+POST   /api/projects/:id/reset               { settings?, agents?, jira?, history? }  (code is never touched)
+GET    /api/projects/:id/reviews             POST /api/reviews/:id/answer { option?, message? }
+POST   /api/reviews/:id/analyze              POST /api/reviews/:id/dismiss { note? }
+POST   /api/claude/check                     { path?, configDir? }  validate a Claude Code path / config folder
+PATCH  /api/projects/:id                     { name?, baseBranch?, settings? }   (written to crew.json)
+POST   /api/projects/:id/config/reload       re-read crew.json
+GET    /api/projects/:id/skills              Claude skills available in the project + which agents use them
+PUT    /api/projects/:id/jira                { site, projectKey, email, token? }  connect Jira (Lead's admin account)
+DELETE /api/projects/:id/jira
+GET    /api/projects/:id/tasks               cached Jira issues     POST /api/projects/:id/tasks/sync
+POST   /api/projects/:id/tasks/:key/assign   { agentId | null }    (as the human)
+PUT    /api/agents/:id/jira                  { email, token }      connect an agent's own Jira account
+DELETE /api/agents/:id/jira
 ```
 
 **Internal** (agent processes only; `x-crew-agent-token`, browsers rejected):
 
 ```text
-POST   /internal/mcp/:tool        list_agents · send_message · ask · reply · broadcast · read_inbox · notify_human
+GET    /internal/manifest         which tools this agent gets (lead / Jira)
+POST   /internal/mcp/:tool        list_agents · send_message · ask · reply · broadcast · read_inbox · request_review · notify_human
+                                  developers: jira_next_task · jira_my_tasks · jira_start · jira_get · jira_comment · jira_transition
+                                  Project Manager: jira_backlog · jira_assign · jira_create · jira_get · jira_comment · jira_transition
 POST   /internal/hooks/:event     SessionStart · UserPromptSubmit · PostToolUse · Notification · Stop · SessionEnd
 ```
 
@@ -536,10 +605,10 @@ Beyond the core requirements, these features will be needed or would add a lot o
 | Git | `git` CLI through `execFile` | Worktree support is best in the real CLI |
 | Validation | zod | Express handlers and MCP tool inputs |
 | Monorepo | pnpm workspaces | |
-| Tests | `node:test`, with a fake `claude` binary for Hub integration tests | |
+| Tests | `node:test`, new tests in plain JS; a fake `claude` binary and a fake Jira server for integration tests | |
 | Browser *(planned)* | **Playwright MCP** / **Chrome DevTools MCP** + CDP screencast | Isolated profiles, live view |
-| Jira *(planned)* | REST v3 with a thin client built on `fetch` | No heavy SDK needed |
-| Secrets *(planned)* | `@napi-rs/keyring` | OS keychain |
+| Jira | REST v3 (`/search/jql`) with a thin client built on `fetch` | No heavy SDK needed |
+| Secrets | `@napi-rs/keyring` (OS keychain), file fallback | Only the Hub reads tokens |
 
 ---
 
@@ -558,7 +627,8 @@ autonomous-ai-agents/
 │   ├── git-worktrees/      # worktree manager, diffs, changed files for the conflict radar
 │   ├── db/                 # node:sqlite schema + migrations
 │   ├── shared/             # types, WebSocket protocol, paths, Hub client
-│   ├── jira/               # (planned) Jira client, sync, status mapping
+│   ├── jira/               # Jira Cloud REST v3 client, ADF↔text, and a fake Jira server for tests
+│   ├── skills/             # finds Claude skills: repo, ~/.claude, claude.ai-synced, plugins
 │   └── browser/            # (planned) per-agent browser profiles, CDP screencast
 ├── personas/               # system-prompt templates: worker.md, lead.md
 ├── scripts/dev.ts          # `pnpm dev`: Hub + Next.js + Electron
@@ -573,9 +643,9 @@ autonomous-ai-agents/
 |-----------|-------|---------------|
 | ✅ **M0: Spikes** | Prove the risky bits: (a) deliver a message into a running `claude` through hooks and PTY, (b) per-agent MCP identity, (c) a CDP screencast into a canvas | (a) and (b) verified with real Claude Code; (c) moves to M5 |
 | ✅ **M1: Multi-terminal and worktrees** | Next.js UI + Express Hub, project folder picker, create or rename agents, N `claude` panes, worktree per agent, resume on restart | 3 named agents run side by side in separate worktrees |
-| 🟡 **M2: Messaging** (built; needs a real two-agent trial) | `crew-mcp` with `list_agents`, `send_message`, `ask`, `reply`, `broadcast`, inbox hooks, Comms view, loop guard | Two agents agree on an API contract over messages without a human relaying |
-| **M3: Jira** | Keychain secrets, per-agent Jira creds, worker tools, sync, Board view | A worker picks its assigned issue, moves it to In Progress, and comments a PR link |
-| **M4: Lead and dispatch** | Lead persona, admin tools, dispatch modes, WIP limits, approval queue | The Lead distributes 5 backlog tickets across 3 workers in `assisted` mode |
+| ✅ **M2: Messaging** | `crew-mcp` with `list_agents`, `send_message`, `ask`, `reply`, `broadcast`, inbox hooks, Comms view, loop guard | Two agents agree on an API contract over messages without a human relaying |
+| ✅ **M3: Jira** | Keychain secrets, per-agent Jira creds, worker tools, sync, Board view | A worker picks its assigned issue, moves it to In Progress, and comments a PR link |
+| 🟡 **M4: Lead and dispatch** (Lead, tools, auto-start done; approval modes and WIP limits to do) | Lead persona, admin tools, dispatch modes, WIP limits, approval queue | The Lead distributes 5 backlog tickets across 3 workers in `assisted` mode |
 | **M5: Browser** | Per-agent profiles, browser MCP wiring, live view, takeover, allowlists | A frontend agent verifies its change in a browser, and the human watches live |
 | **M6: Hardening** | Budgets, kill switch, watchdog, audit log, PR creation, CI feedback, one-command install (`npx crew` starts the Hub and opens the UI) | Dogfood: Crew agents ship Crew features for one week |
 | **Later** | Reviewer agent, Slack, Linear or GitHub Issues, containers, remote agents | |
@@ -584,7 +654,7 @@ autonomous-ai-agents/
 
 ## 13. Open questions and risks
 
-1. **Jira seats:** one Jira user per agent costs one licence each. *Alternative:* a single bot account, with ownership tracked by a custom field or label (`crew-agent: nova`). The Hub then enforces "workers only see their own issues". This is cheaper but loses the native Jira assignee. **Decision needed.**
+1. **Jira seats:** one Jira user per agent costs one licence each. *Alternative:* a single bot account, with ownership tracked by a custom field or label (`crew-agent: nova`). The Hub then enforces "workers only see their own issues". This is cheaper but loses the native Jira assignee. **Decision needed.** Today each worker needs its own Jira account to use the Jira tools. Workers without one get their tasks from the Lead by message.
 2. **Message injection reliability:** verified against Claude Code 2.1: `SessionStart`/`UserPromptSubmit`/`PostToolUse` extra context and `Stop` blocking all work, and an idle agent woken by a typed nudge answers through the crew tools. Remaining edge cases: (a) the nudge is typed into the input box, so a half-written human draft left there would be sent with it; (b) if the nudge isn't submitted, the Hub presses Enter once more, then marks the agent "Needs you".
    **Agents started from inside Claude Code** inherit session markers (`CLAUDE_CODE_CHILD_SESSION`, messaging tokens…). The Hub strips them; without that, transcripts aren't saved and resume breaks.
    **Folder trust:** Claude Code asks once per repository; the human answers it in the agent's terminal.

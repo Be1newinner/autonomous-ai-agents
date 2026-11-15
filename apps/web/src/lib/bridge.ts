@@ -1,6 +1,6 @@
 // What the Electron preload script exposes as `window.crew`. When the UI is
 // opened in a normal browser (handy for debugging), we fall back to a token in
-// the URL hash: http://127.0.0.1:3000/#token=...&hub=http://127.0.0.1:4317
+// the URL hash: http://127.0.0.1:34597/#token=...&hub=http://127.0.0.1:34596
 
 export interface HubConfig {
   hubUrl: string;
@@ -32,7 +32,7 @@ export async function loadHubConfig(): Promise<HubConfig | null> {
   const hash = new URLSearchParams(window.location.hash.slice(1));
   const token = hash.get('token');
   if (token) {
-    const cfg = { token, hubUrl: hash.get('hub') ?? 'http://127.0.0.1:4317' };
+    const cfg = { token, hubUrl: hash.get('hub') ?? 'http://127.0.0.1:34596' };
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
     } catch {}

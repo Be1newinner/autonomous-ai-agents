@@ -4,19 +4,21 @@ import type { AgentView } from '@crew/shared/types';
 import { api, initHub, socket } from '@/lib/hub';
 import { useProject } from '@/lib/useProject';
 import { AgentPane } from '@/components/AgentPane';
-import { Comms } from '@/components/Comms';
+import { SidePanel } from '@/components/SidePanel';
 import { DiffDialog } from '@/components/DiffDialog';
-import { NewAgentDialog } from '@/components/NewAgentDialog';
-import { Sidebar, type ProjectWithAgents } from '@/components/Sidebar';
+import { AgentDialog } from '@/components/AgentDialog';
+import { BoardView } from '@/components/BoardView';
+import { SettingsView } from '@/components/SettingsView';
+import { SkillsView } from '@/components/SkillsView';
+import { Sidebar, type ProjectWithAgents, type View } from '@/components/Sidebar';
 import { Button } from '@/components/ui';
+import { TeamLayout } from '@/components/TeamLayout';
+import { useHorizontalDrag, useLayout } from '@/lib/layout';
+import type { PaneLayoutControls } from '@/components/PaneMenu';
 
 const LAST_PROJECT = 'crew.lastProject';
+const VIEW_TITLE: Record<View, string> = { agents: 'Agents', board: 'Jira board', skills: 'Claude skills', settings: 'Project settings' };
 
-function gridCols(n: number) {
-  if (n <= 1) return 'grid-cols-1';
-  if (n <= 4) return 'grid-cols-2';
-  return 'grid-cols-3';
-}
 
 export default function Home() {
   const [ready, setReady] = useState<'loading' | 'ok' | 'no-config'>('loading');
@@ -24,13 +26,22 @@ export default function Home() {
   const [projects, setProjects] = useState<ProjectWithAgents[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [maximized, setMaximized] = useState<string | null>(null);
-  const [showComms, setShowComms] = useState(true);
+  const lay = useLayout(selected);
+  const showComms = !lay.layout.commsHidden;
+  const sidebarDrag = useHorizontalDrag(useCallback((x: number) => lay.setSidebarWidth(x), [lay.setSidebarWidth]));
+  const commsDrag = useHorizontalDrag(useCallback((x: number) => lay.setCommsWidth(window.innerWidth - x), [lay.setCommsWidth]));
   const [newAgent, setNewAgent] = useState(false);
+  const [editAgent, setEditAgent] = useState<AgentView | null>(null);
+  const [view, setView] = useState<View>('agents');
   const [diffFor, setDiffFor] = useState<AgentView | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [conflicts, setConflicts] = useState<{ file: string; handles: string[] }[]>([]);
 
-  const { project, agents, messages, error } = useProject(selected);
+  const { project, agents, messages, tasks, reviews, error, reload } = useProject(selected);
+  const refreshAll = () => {
+    reload();
+    loadProjects().catch(() => undefined);
+  };
 
   const loadProjects = useCallback(async (selectId?: string) => {
     const list = await api<ProjectWithAgents[]>('GET', '/projects');
@@ -64,6 +75,13 @@ export default function Home() {
   useEffect(() => {
     if (selected) safeSet(LAST_PROJECT, selected);
     setMaximized(null);
+    setView('agents');
+    // Opening a project makes sure its Lead (the main CLI) exists and is running.
+    if (selected) {
+      api<{ warning: string | null }>('POST', `/projects/${selected}/open`)
+        .then((r) => r.warning && setToast(r.warning))
+        .catch((e: Error) => setToast(e.message));
+    }
   }, [selected]);
 
   useEffect(() => {
@@ -106,18 +124,67 @@ export default function Home() {
     );
 
   const running = agents.filter((a) => a.status !== 'stopped').length;
-  const visible = maximized ? agents.filter((a) => a.id === maximized) : agents;
+  const lead = agents.find((a) => a.isLead) ?? null;
+  const workers = agents.filter((a) => !a.isLead);
+  const paneProps = (a: AgentView, layoutControls?: PaneLayoutControls) => ({
+    layout: layoutControls,
+    agent: a,
+    maximized: maximized === a.id,
+    onToggleMaximize: () => setMaximized((m) => (m === a.id ? null : a.id)),
+    onShowDiff: () => setDiffFor(a),
+    onEdit: () => setEditAgent(a),
+    onError: setToast,
+    defaults: {
+      model: project?.settings.defaultModel ?? null,
+      subagentModel: project?.settings.defaultSubagentModel ?? null,
+      baseBranch: a.isLead || !lead ? (project?.baseBranch ?? 'main') : (lead.branch ?? lead.baseBranch ?? project?.baseBranch ?? 'main'),
+    },
+    jiraRequired: Boolean(project?.jira) && !a.isLead && !a.jira,
+  });
 
   return (
-    <div className="grid h-screen" style={{ gridTemplateColumns: `240px 1fr ${showComms && project ? '340px' : ''}` }}>
-      <Sidebar projects={sidebarProjects} selected={selected} onSelect={setSelected} onChanged={(id) => loadProjects(id)} connected={connected} />
+    <div
+      className="grid h-screen"
+      style={{
+        gridTemplateColumns: [
+          lay.layout.sidebarHidden ? '' : `${lay.layout.sidebarWidth}px 4px`,
+          'minmax(0, 1fr)',
+          showComms && project ? `4px ${lay.layout.commsWidth}px` : '',
+        ]
+          .filter(Boolean)
+          .join(' '),
+      }}
+    >
+      {!lay.layout.sidebarHidden && (
+        <>
+      <Sidebar
+        projects={sidebarProjects}
+        selected={selected}
+        onSelect={setSelected}
+        onChanged={(id) => loadProjects(id)}
+        connected={connected}
+        view={view}
+        onView={setView}
+        taskCount={tasks.tasks.filter((t) => t.statusCategory !== 'done').length}
+        onHide={lay.toggleSidebar}
+      />
+          <ResizeHandle onMouseDown={sidebarDrag.start} active={sidebarDrag.dragging} title="Drag to resize the sidebar" />
+        </>
+      )}
 
       <main className="flex min-h-0 min-w-0 flex-col">
         <div className="drag flex h-11 shrink-0 items-center gap-3 border-b border-line px-3">
+          {lay.layout.sidebarHidden && (
+            <Button variant="ghost" onClick={lay.toggleSidebar} title="Show the sidebar">
+              »
+            </Button>
+          )}
           {project ? (
             <>
               <div className="min-w-0">
-                <div className="truncate text-sm font-semibold">{project.name}</div>
+                <div className="truncate text-sm font-semibold">
+                  {project.name} <span className="font-normal text-muted">· {VIEW_TITLE[view]}</span>
+                </div>
                 <div className="truncate text-[11px] text-muted">
                   {project.repoPath} · base <span className="font-mono">{project.baseBranch}</span>
                 </div>
@@ -137,8 +204,8 @@ export default function Home() {
                 >
                   Stop all
                 </Button>
-                <Button variant="ghost" onClick={() => setShowComms((v) => !v)}>
-                  {showComms ? 'Hide comms' : 'Comms'}
+                <Button variant="ghost" onClick={lay.toggleComms}>
+                  {showComms ? 'Hide panel' : 'Comms & reviews'}
                 </Button>
               </div>
             </>
@@ -147,7 +214,22 @@ export default function Home() {
           )}
         </div>
 
-        {conflicts.length > 0 && (
+        {project && project.baseBranchOk === false && (
+          <div className="border-b border-red-500/30 bg-red-500/10 px-3 py-1.5 text-xs text-red-200">
+            The base branch <code>{project.baseBranch}</code> doesn't exist any more, so agents can't start.{' '}
+            <button className="underline" onClick={() => setView('settings')}>
+              Pick another in Settings → Project
+            </button>
+          </div>
+        )}
+
+        {project?.config.error && (
+          <div className="border-b border-red-500/30 bg-red-500/10 px-3 py-1.5 text-xs text-red-200">
+            crew.json has a problem, so Crew is using its last good settings: {project.config.error}
+          </div>
+        )}
+
+        {view === 'agents' && conflicts.length > 0 && (
           <div className="border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-200">
             ⚠ Overlapping changes:{' '}
             {conflicts.slice(0, 4).map((c) => (
@@ -161,7 +243,11 @@ export default function Home() {
 
         {error && <div className="p-3 text-sm text-red-300">{error}</div>}
 
-        {project && agents.length === 0 && (
+        {project && view === 'board' && <BoardView project={project} agents={agents} tasks={tasks} onOpenSettings={() => setView('settings')} />}
+        {project && view === 'skills' && <SkillsView projectId={project.id} agents={agents} />}
+        {project && view === 'settings' && <SettingsView key={project.id} project={project} agents={agents} onChanged={refreshAll} />}
+
+        {project && view === 'agents' && agents.length === 0 && (
           <Centered>
             <p className="mb-1 font-semibold">No agents yet</p>
             <p className="mb-4 max-w-sm text-sm text-muted">
@@ -173,31 +259,53 @@ export default function Home() {
           </Centered>
         )}
 
-        {project && agents.length > 0 && (
-          <div className={`grid min-h-0 flex-1 auto-rows-fr gap-2 p-2 ${gridCols(visible.length)}`}>
-            {visible.map((a) => (
-              <AgentPane
-                key={a.id}
-                agent={a}
-                maximized={maximized === a.id}
-                onToggleMaximize={() => setMaximized((m) => (m === a.id ? null : a.id))}
-                onShowDiff={() => setDiffFor(a)}
-                onError={setToast}
-              />
-            ))}
+        {project && view === 'agents' && agents.length > 0 && maximized && agents.some((a) => a.id === maximized) && (
+          <div className="grid min-h-0 flex-1 p-2">
+            <AgentPane key={maximized} {...paneProps(agents.find((a) => a.id === maximized)!)} />
           </div>
+        )}
+
+        {project && view === 'agents' && agents.length > 0 && !(maximized && agents.some((a) => a.id === maximized)) && (
+          <TeamLayout
+            lead={lead}
+            workers={workers}
+            lay={lay}
+            renderPane={(a, controls) => <AgentPane key={a.id} {...paneProps(a, controls)} />}
+            onAddWorker={() => setNewAgent(true)}
+          />
         )}
       </main>
 
-      {showComms && project && <Comms projectId={project.id} agents={agents} messages={messages} />}
+      {showComms && project && (
+        <>
+          <ResizeHandle onMouseDown={commsDrag.start} active={commsDrag.dragging} title="Drag to resize Team comms" />
+          <SidePanel
+            projectId={project.id}
+            agents={agents}
+            messages={messages}
+            reviews={reviews}
+            pmModel={agents.find((a) => a.isLead)?.model ?? project.settings.defaultModel}
+          />
+        </>
+      )}
 
-      {newAgent && project && <NewAgentDialog projectId={project.id} hasLead={agents.some((a) => a.isLead)} onClose={() => setNewAgent(false)} />}
+      {newAgent && project && <AgentDialog project={project} agents={agents} onClose={() => setNewAgent(false)} />}
+      {editAgent && project && <AgentDialog project={project} agents={agents} agent={agents.find((a) => a.id === editAgent.id) ?? editAgent} onClose={() => setEditAgent(null)} />}
       {diffFor && <DiffDialog agent={diffFor} onClose={() => setDiffFor(null)} />}
       {toast && (
         <div className="fixed bottom-4 left-1/2 z-50 max-w-lg -translate-x-1/2 rounded-lg border border-line bg-panel-2 px-4 py-2 text-sm shadow-xl" onClick={() => setToast(null)}>
           {toast}
         </div>
       )}
+    </div>
+  );
+}
+
+/** A thin vertical bar between columns; drag it to resize. */
+function ResizeHandle({ onMouseDown, active, title }: { onMouseDown: (e: React.MouseEvent) => void; active: boolean; title: string }) {
+  return (
+    <div role="separator" aria-orientation="vertical" title={title} onMouseDown={onMouseDown} className="group relative z-10 cursor-col-resize">
+      <div className={`absolute inset-y-0 left-1/2 w-px -translate-x-1/2 transition-colors ${active ? 'bg-violet-500' : 'bg-line group-hover:bg-violet-500/70'}`} />
     </div>
   );
 }

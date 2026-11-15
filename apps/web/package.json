@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Crew UI: Next.js app rendered inside the Electron window. UI only; all logic lives in the Hub.",
   "scripts": {
-    "dev": "next dev -H 127.0.0.1 -p 3000",
+    "dev": "next dev -H 127.0.0.1 -p ${CREW_WEB_PORT:-34597}",
     "build": "next build",
     "typecheck": "tsc --noEmit"
   },

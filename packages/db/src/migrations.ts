@@ -72,4 +72,69 @@ export const migrations: string[] = [
     ts       TEXT NOT NULL
   );
   `,
+
+  /* 2: Jira settings and the task cache */ `
+  ALTER TABLE projects ADD COLUMN jira_site TEXT;
+  ALTER TABLE projects ADD COLUMN jira_project_key TEXT;
+  ALTER TABLE projects ADD COLUMN jira_admin_email TEXT;
+  ALTER TABLE projects ADD COLUMN jira_admin_account_id TEXT;
+  ALTER TABLE projects ADD COLUMN jira_admin_name TEXT;
+
+  ALTER TABLE agents ADD COLUMN jira_email TEXT;
+  ALTER TABLE agents ADD COLUMN jira_account_id TEXT;
+  ALTER TABLE agents ADD COLUMN jira_display_name TEXT;
+
+  ALTER TABLE agents ADD COLUMN subagent_model TEXT;
+  ALTER TABLE agents ADD COLUMN skills TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE agents ADD COLUMN only_selected_skills INTEGER NOT NULL DEFAULT 0;
+
+  CREATE TABLE tasks (
+    project_id           TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    key                  TEXT NOT NULL,
+    summary              TEXT NOT NULL,
+    status               TEXT NOT NULL,
+    status_category      TEXT NOT NULL,
+    assignee_account_id  TEXT,
+    assignee_name        TEXT,
+    priority             TEXT,
+    issue_type           TEXT,
+    labels               TEXT NOT NULL DEFAULT '[]',
+    url                  TEXT NOT NULL,
+    updated_at           TEXT NOT NULL,
+    PRIMARY KEY (project_id, key)
+  );
+  `,
+
+  /* 3: per-agent Claude Code installation and config folder (machine-specific; never in crew.json) */ `
+  ALTER TABLE agents ADD COLUMN claude_bin TEXT;
+  ALTER TABLE agents ADD COLUMN claude_config_dir TEXT;
+  `,
+
+  /* 4: per-agent starting branch (null = the project's base branch) */ `
+  ALTER TABLE agents ADD COLUMN base_branch TEXT;
+  `,
+
+  /* 5: reviews: decisions agents need from the human to continue */ `
+  CREATE TABLE reviews (
+    id               TEXT PRIMARY KEY,
+    project_id       TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    seq              INTEGER NOT NULL,
+    agent_id         TEXT,
+    handle           TEXT NOT NULL,
+    branch           TEXT,
+    task_key         TEXT,
+    title            TEXT NOT NULL,
+    question         TEXT NOT NULL,
+    details          TEXT NOT NULL DEFAULT '',
+    options          TEXT NOT NULL DEFAULT '[]',
+    suggestion       TEXT NOT NULL DEFAULT '',
+    status           TEXT NOT NULL DEFAULT 'open',
+    answer           TEXT,
+    analysis         TEXT,
+    analysis_status  TEXT NOT NULL DEFAULT 'none',
+    created_at       TEXT NOT NULL,
+    answered_at      TEXT
+  );
+  CREATE INDEX reviews_project ON reviews(project_id, status, created_at);
+  `,
 ];

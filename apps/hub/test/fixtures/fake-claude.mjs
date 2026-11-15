@@ -2,8 +2,23 @@
 // Stands in for the real `claude` CLI in tests: records how it was launched, then waits.
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith('CREW_') || k === 'PORT'));
-writeFileSync(join(process.env.CREW_HOME, `fake-${process.env.CREW_AGENT}.json`), JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), env }));
+if (process.argv.includes('--version')) {
+  console.log(`${process.env.FAKE_CLAUDE_VERSION ?? '9.9.9'} (Claude Code)`);
+  process.exit(0);
+}
+if (process.argv.includes('-p')) {
+  const prompt = process.argv[process.argv.indexOf('-p') + 1] ?? '';
+  const mode = process.argv[process.argv.indexOf('--permission-mode') + 1];
+  console.log(`## Summary\nFake analysis (mode ${mode}, model ${process.argv.includes('--model') ? process.argv[process.argv.indexOf('--model') + 1] : 'default'}, cwd ${process.cwd()})\n${prompt.split('\n').find((l) => l.startsWith('Review #')) ?? ''}`);
+  process.exit(0);
+}
+const env = Object.fromEntries(
+  Object.entries(process.env).filter(([k]) => k.startsWith('CREW_') || k === 'PORT' || k === 'CLAUDE_CONFIG_DIR' || k === 'CLAUDE_CODE_SUBAGENT_MODEL'),
+);
+writeFileSync(
+  join(process.env.CREW_HOME, `fake-${process.env.CREW_AGENT}.json`),
+  JSON.stringify({ bin: process.argv[1], args: process.argv.slice(2), cwd: process.cwd(), env }),
+);
 process.stdout.write(`fake claude for @${process.env.CREW_AGENT} ready\r\n`);
 process.stdin.on('data', (d) => process.stdout.write(`got:${d}`));
 process.on('SIGTERM', () => process.exit(0));

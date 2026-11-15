@@ -1,0 +1,9 @@
+{
+  "name": "@crew/skills",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Finds the Claude skills available to a project: repo, user, synced from claude.ai, and plugins.",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": { "@crew/shared": "workspace:*" }
+}
