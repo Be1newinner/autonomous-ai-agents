@@ -1,0 +1,9 @@
+{
+  "name": "@crew/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "`crew` command-line client for the Crew Hub",
+  "bin": { "crew": "./src/crew.ts" },
+  "dependencies": { "@crew/shared": "workspace:*" }
+}

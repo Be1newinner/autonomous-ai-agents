@@ -1,0 +1,161 @@
+// Endpoints called by agent processes: the crew MCP server and Claude Code hooks.
+// Authenticated with the per-session token the Hub gave the agent at launch.
+import { Router, type Request, type Response, type NextFunction } from 'express';
+import { z } from 'zod';
+import type { CrewDb } from '@crew/db';
+import type { Agent } from '@crew/shared/types';
+import { HttpError, type AgentManager } from '../agents.ts';
+import { formatForAgent, isInterrupting, HUMAN, type Messaging } from '../messaging.ts';
+
+export function internalRouter(db: CrewDb, agents: AgentManager, messaging: Messaging): Router {
+  const r = Router();
+
+  r.use((req: Request, res: Response, next: NextFunction) => {
+    const agent = agents.agentForToken(String(req.headers['x-crew-agent-token'] ?? ''));
+    if (!agent) return res.status(401).json({ error: 'Unknown agent session. Was this agent restarted?' });
+    res.locals.agent = agent;
+    next();
+  });
+
+  // ---- MCP tools -------------------------------------------------------------
+
+  const tools: Record<string, (a: Agent, body: unknown) => Promise<string> | string> = {
+    list_agents: (a) => {
+      const lines = agents.views(a.projectId).map((v) => {
+        const me = v.id === a.id ? ', you' : '';
+        const lead = v.isLead ? 'lead, ' : '';
+        const task = v.taskKey ?? 'no task';
+        return `@${v.handle} (${lead}${v.role}${me}): ${v.status}${v.statusDetail ? ` (${v.statusDetail})` : ''}, task ${task}`;
+      });
+      return `${lines.join('\n')}\n@human: the person running Crew`;
+    },
+
+    send_message: (a, body) => {
+      const b = z.object({ to: z.string(), body: z.string().min(1), urgent: z.boolean().optional() }).parse(body);
+      const m = messaging.send({ projectId: a.projectId, from: a.handle, to: b.to, body: b.body, urgent: b.urgent });
+      return `Sent to ${m.to === HUMAN ? 'the human' : '@' + m.to} (id ${m.id}).`;
+    },
+
+    ask: async (a, body) => {
+      const b = z
+        .object({ to: z.string(), question: z.string().min(1), timeout_s: z.number().int().min(10).max(600).optional() })
+        .parse(body);
+      const reply = await messaging.ask(a.projectId, a.handle, b.to, b.question, (b.timeout_s ?? 180) * 1000);
+      if (!reply) return `No reply from @${b.to} yet. Carry on with something else; their answer will show up in your inbox.`;
+      db.markRead(a.handle, [reply.id]);
+      return `@${reply.from} replied:\n${reply.body}`;
+    },
+
+    reply: (a, body) => {
+      const b = z.object({ message_id: z.string(), body: z.string().min(1) }).parse(body);
+      const m = messaging.reply(a.projectId, a.handle, b.message_id, b.body);
+      return `Replied to @${m.to}.`;
+    },
+
+    broadcast: (a, body) => {
+      const b = z.object({ body: z.string().min(1) }).parse(body);
+      messaging.send({ projectId: a.projectId, from: a.handle, to: '*', body: b.body });
+      return 'Broadcast sent to the team.';
+    },
+
+    read_inbox: (a, body) => {
+      const b = z.object({ include_read: z.boolean().optional() }).parse(body ?? {});
+      if (b.include_read) {
+        const all = db.inbox(a.projectId, a.handle, { limit: 30 });
+        messaging.takeUnread(a);
+        return all.length ? formatForAgent(all).replace(/^\[crew\] \d+ new messages?/, '[crew] Recent messages') : 'No messages.';
+      }
+      const msgs = messaging.takeUnread(a);
+      return msgs.length ? formatForAgent(msgs) : 'No new messages.';
+    },
+
+    notify_human: (a, body) => {
+      const b = z.object({ body: z.string().min(1), urgency: z.enum(['low', 'normal', 'high']).optional() }).parse(body);
+      messaging.notifyHuman(a.projectId, b.body, a.handle, b.urgency === 'high');
+      return 'The human has been notified in the Crew app.';
+    },
+  };
+
+  r.post('/mcp/:tool', async (req, res) => {
+    const fn = tools[String(req.params.tool)];
+    if (!fn) return res.status(404).json({ error: `Unknown tool ${req.params.tool}` });
+    try {
+      res.json({ text: await fn(res.locals.agent as Agent, req.body) });
+    } catch (err) {
+      if (err instanceof z.ZodError) return res.status(400).json({ error: z.prettifyError(err) });
+      throw err;
+    }
+  });
+
+  // ---- Claude Code hooks ------------------------------------------------------
+  // Each returns { output } where output is the JSON the hook prints for Claude Code.
+
+  r.post('/hooks/:event', (req, res) => {
+    const a = res.locals.agent as Agent;
+    const p = (req.body ?? {}) as Record<string, unknown>;
+    const event = String(req.params.event);
+    let output: unknown = null;
+
+    switch (event) {
+      case 'SessionStart': {
+        if (typeof p.transcript_path === 'string') agents.recordTranscript(a.id, p.transcript_path);
+        agents.markReady(a.id);
+        agents.setStatus(a.id, 'idle');
+        const unread = messaging.takeUnread(a);
+        if (unread.length) {
+          output = { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: formatForAgent(unread) } };
+        }
+        break;
+      }
+      case 'UserPromptSubmit': {
+        agents.markPrompted(a.id);
+        agents.setStatus(a.id, 'working');
+        const unread = messaging.takeUnread(a);
+        if (unread.length) {
+          output = { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: formatForAgent(unread) } };
+        }
+        break;
+      }
+      case 'PostToolUse': {
+        if (agents.status(a.id) !== 'waiting-on-agent') agents.setStatus(a.id, 'working');
+        const urgent = messaging.takeUnread(a, isInterrupting);
+        if (urgent.length) {
+          output = { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: formatForAgent(urgent) } };
+        }
+        break;
+      }
+      case 'Notification': {
+        const msg = String(p.message ?? '');
+        if (/permission|approve|allow/i.test(msg)) agents.setStatus(a.id, 'waiting-on-human', msg.slice(0, 140));
+        else agents.setStatus(a.id, 'idle', null);
+        break;
+      }
+      case 'Stop': {
+        // Before going idle, hand over anything that arrived during the turn.
+        const unread = messaging.takeUnread(a);
+        if (unread.length) {
+          agents.setStatus(a.id, 'working', 'handling new messages');
+          output = { decision: 'block', reason: formatForAgent(unread) };
+        } else {
+          agents.setStatus(a.id, 'idle');
+        }
+        break;
+      }
+      case 'SessionEnd':
+        agents.setStatus(a.id, 'stopped');
+        break;
+      default:
+        break;
+    }
+    db.audit(a.handle, `hook.${event}`, a.id, event === 'PostToolUse' ? { tool: p.tool_name } : undefined);
+    res.json({ output });
+  });
+
+  r.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof HttpError) return res.status(err.status).json({ error: err.message });
+    console.error('[internal]', err);
+    res.status(500).json({ error: (err as Error).message ?? 'Internal error' });
+  });
+
+  return r;
+}

@@ -1,0 +1,14 @@
+{
+  "name": "@crew/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Crew desktop shell: Electron window that hosts the Next.js UI and starts the Hub.",
+  "main": "src/main.mjs",
+  "scripts": {
+    "dev": "electron .",
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^45.3.2"
+  }
+}

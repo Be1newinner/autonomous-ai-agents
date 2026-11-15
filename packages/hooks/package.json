@@ -1,0 +1,9 @@
+{
+  "name": "@crew/hooks",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Script run by Claude Code hooks. Reports events to the Hub and prints whatever the Hub wants injected back.",
+  "exports": { ".": "./src/hook.ts" },
+  "dependencies": { "@crew/shared": "workspace:*" }
+}

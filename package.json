@@ -1,0 +1,24 @@
+{
+  "name": "crew",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A local workspace for a team of named Claude Code agents",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "packageManager": "pnpm@12.18.0",
+  "scripts": {
+    "dev": "node scripts/dev.ts",
+    "hub": "pnpm --filter @crew/hub dev",
+    "web": "pnpm --filter @crew/web dev",
+    "typecheck": "tsc -p tsconfig.json --noEmit && pnpm --filter @crew/web typecheck",
+    "test": "node --test \"packages/*/test/*.test.ts\" \"apps/hub/test/*.test.ts\"",
+    "crew": "node apps/cli/src/crew.ts",
+    "build:web": "pnpm --filter @crew/web build"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "typescript": "^7.0.2"
+  }
+}
