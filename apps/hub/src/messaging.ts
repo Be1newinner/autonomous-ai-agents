@@ -9,6 +9,12 @@ import { HttpError, type AgentManager } from './agents.ts';
 export const LOOP_WINDOW_MS = 10 * 60 * 1000;
 export const LOOP_LIMIT = 12;
 
+/**
+ * Normal messages to the same agent are held this long so a burst wakes it once
+ * (one model turn) instead of once per message. Urgent messages and questions go straight away.
+ */
+export const NUDGE_BATCH_MS = Number(process.env.CREW_NUDGE_BATCH_MS ?? 4000);
+
 export const HUMAN = 'human';
 export const SYSTEM = 'crew';
 
@@ -29,6 +35,8 @@ export class Messaging {
   private replies = new EventEmitter();
   /** asker handle -> handle it's waiting on, per project. Used for deadlock detection. */
   private waiting = new Map<string, string>();
+  /** agent id -> pending batched nudge. */
+  private nudges = new Map<string, NodeJS.Timeout>();
 
   constructor(db: CrewDb, bus: Bus, agents: AgentManager) {
     this.db = db;
@@ -85,17 +93,42 @@ export class Messaging {
 
     if (msg.kind === 'reply' && msg.replyTo) this.replies.emit(msg.replyTo, msg);
 
+    const immediate = msg.priority === 'urgent' || msg.kind === 'ask' || msg.kind === 'reply' || input.from === HUMAN;
     if (target) {
-      this.agents.nudge(target.id);
-      this.agents.publish(target.id);
+      this.wake(target.id, immediate);
     } else if (to === '*') {
       for (const a of this.db.listAgents(input.projectId)) {
         if (a.handle === input.from) continue;
-        this.agents.nudge(a.id);
-        this.agents.publish(a.id);
+        this.wake(a.id, immediate);
       }
     }
     return msg;
+  }
+
+  /** Nudges the agent now, or (for ordinary messages) once the batch window closes. */
+  private wake(agentId: string, immediate: boolean) {
+    this.agents.publish(agentId);
+    const pending = this.nudges.get(agentId);
+    if (immediate || NUDGE_BATCH_MS <= 0) {
+      if (pending) clearTimeout(pending);
+      this.nudges.delete(agentId);
+      this.agents.nudge(agentId);
+      return;
+    }
+    if (pending) return; // already scheduled: this message rides along
+    this.nudges.set(
+      agentId,
+      setTimeout(() => {
+        this.nudges.delete(agentId);
+        this.agents.nudge(agentId);
+      }, NUDGE_BATCH_MS),
+    );
+  }
+
+  /** Drops pending batched nudges (shutdown). */
+  stop() {
+    for (const t of this.nudges.values()) clearTimeout(t);
+    this.nudges.clear();
   }
 
   notifyHuman(projectId: string, body: string, from = SYSTEM, urgent = true) {

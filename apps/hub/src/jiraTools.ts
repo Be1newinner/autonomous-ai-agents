@@ -5,7 +5,7 @@
 import { z } from 'zod';
 import type { CrewDb } from '@crew/db';
 import { branchFor } from '@crew/git-worktrees';
-import { issueLine, issueText, type JiraIssueSummary } from '@crew/jira';
+import { issueBrief, issueLine, issueText, type JiraIssueSummary } from '@crew/jira';
 import type { Agent } from '@crew/shared/types';
 import { HttpError, type AgentManager } from './agents.ts';
 import type { JiraService } from './jira.ts';
@@ -121,8 +121,9 @@ export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, mes
     // ---- everyone ---------------------------------------------------------------
 
     jira_get: async (a, body) => {
-      const b = z.object({ key: z.string() }).parse(body);
-      return issueText(await jira.clientFor(a).getIssue(keyOf(a, b.key)));
+      const b = z.object({ key: z.string(), full: z.boolean().optional() }).parse(body);
+      const issue = await jira.clientFor(a).getIssue(keyOf(a, b.key));
+      return b.full ? issueText(issue) : issueBrief(issue);
     },
 
     jira_comment: async (a, body) => {

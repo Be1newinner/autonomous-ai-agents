@@ -165,6 +165,7 @@ export function createHub(cfg: HubConfig, dbFile: string, opts: HubOptions = {})
     reviews,
     async close() {
       reviews.stopAll();
+      messaging.stop();
       jira.stop();
       config.closeAll();
       await agents.shutdown();
