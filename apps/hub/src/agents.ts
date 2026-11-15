@@ -11,6 +11,7 @@ import type { Bus } from './bus.ts';
 import type { HubConfig } from './config.ts';
 import { writeAgentFiles } from './agentFiles.ts';
 import { usageFromFile } from './usage.ts';
+import { mainModel, subagentModel } from './models.ts';
 import { launcherConfigDir } from './claudeInstalls.ts';
 import { accountKey, detectUsageLimit, limitActive, stripAnsi } from './usageLimit.ts';
 
@@ -316,8 +317,7 @@ export class AgentManager {
       PORT: String(agent.portBase),
     });
     if (token) env.CREW_SESSION_TOKEN = token;
-    const subModel = agent.subagentModel ?? project.settings.defaultSubagentModel;
-    if (subModel) env.CLAUDE_CODE_SUBAGENT_MODEL = subModel;
+    env.CLAUDE_CODE_SUBAGENT_MODEL = subagentModel(agent, project.settings);
     // A separate Claude config folder = a separate Claude login/account, settings and skills.
     if (agent.claudeConfigDir) {
       mkdirSync(agent.claudeConfigDir, { recursive: true, mode: 0o700 });
@@ -377,7 +377,7 @@ export class AgentManager {
     const last = this.db.lastSessionInWorktree(agent.id, wt.path);
     const canResume = !opts.fresh && last && last.transcriptPath && existsSync(last.transcriptPath);
     const claudeSessionId = canResume ? last!.claudeSessionId : randomUUID();
-    const model = agent.model ?? project.settings.defaultModel;
+    const model = mainModel(agent, project.settings);
 
     const args = [
       ...(canResume ? ['--resume', claudeSessionId] : ['--session-id', claudeSessionId]),
