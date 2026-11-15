@@ -46,23 +46,33 @@ export function Terminal({ agentId, running, focused }: { agentId: string; runni
       term.loadAddon(fitAddon);
       term.open(host.current);
 
+      // xterm resizes at once; the PTY only after the size settles. Each PTY resize makes
+      // Claude Code redraw, and a burst of them (dragging a divider) leaves stale copies of
+      // its screen behind.
       let lastSize = '';
-      const fit = () => {
+      let sendTimer: ReturnType<typeof setTimeout> | undefined;
+      const sendSize = (delay: number) => {
+        clearTimeout(sendTimer);
+        sendTimer = setTimeout(() => {
+          if (disposed) return;
+          const size = `${term.cols}x${term.rows}`;
+          if (size === lastSize) return;
+          lastSize = size;
+          socket.send({ t: 'pty-resize', agentId, cols: term.cols, rows: term.rows });
+        }, delay);
+      };
+      const fit = (delay = 150) => {
         try {
           fitAddon.fit();
         } catch {
           return;
         }
-        const size = `${term.cols}x${term.rows}`;
-        if (size !== lastSize) {
-          lastSize = size;
-          socket.send({ t: 'pty-resize', agentId, cols: term.cols, rows: term.rows });
-        }
+        sendSize(delay);
       };
       api.current = {
         fit: () => {
           lastSize = '';
-          fit();
+          fit(0);
         },
         focus: () => term.focus(),
       };
@@ -72,6 +82,8 @@ export function Terminal({ agentId, running, focused }: { agentId: string; runni
         if (f.t === 'pty-replay' && f.agentId === agentId) {
           term.reset();
           if (f.data) term.write(f.data);
+          // A replay follows (re)subscribing, e.g. after the Hub restarted: tell it our size again.
+          api.current?.fit();
         } else if (f.t === 'pty-out' && f.agentId === agentId) term.write(f.data);
       });
       const unsub = socket.subscribe(`pty:${agentId}`);
@@ -79,12 +91,12 @@ export function Terminal({ agentId, running, focused }: { agentId: string; runni
       let raf = 0;
       const ro = new ResizeObserver(() => {
         cancelAnimationFrame(raf);
-        raf = requestAnimationFrame(fit);
+        raf = requestAnimationFrame(() => fit());
       });
       ro.observe(host.current);
       fit();
 
-      cleanups.push(() => ro.disconnect(), unsub, off, () => input.dispose(), () => term.dispose());
+      cleanups.push(() => clearTimeout(sendTimer), () => ro.disconnect(), unsub, off, () => input.dispose(), () => term.dispose());
     })();
 
     return () => {
