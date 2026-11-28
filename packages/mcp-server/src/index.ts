@@ -184,7 +184,17 @@ if (manifest?.jira) {
       description: manifest.isLead
         ? 'Move a Jira issue to another status, e.g. "In Review" or "Done".'
         : 'Move a Jira issue assigned to you to another status, e.g. "In Review". Only the Lead or the human can close issues.',
-      inputSchema: { key, to: z.string().describe('Target status name, e.g. "In Review"') },
+      inputSchema: {
+        key,
+        to: z.string().describe('Target status name, e.g. "In Review"'),
+        handover: z
+          .string()
+          .max(6000)
+          .optional()
+          .describe(
+            'Required when you hand your current task over for review. For each acceptance criterion, one line on how it is met (file or test that shows it); then anything not done, assumptions and risks. Terse.',
+          ),
+      },
     },
     async (args) => run('jira_transition', args, 30_000),
   );

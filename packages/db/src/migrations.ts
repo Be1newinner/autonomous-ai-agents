@@ -166,4 +166,8 @@ export const migrations: string[] = [
   );
   ALTER TABLE sessions ADD COLUMN context_tokens INTEGER NOT NULL DEFAULT 0;
   `,
+
+  /* 10: the developer's handover note when a task goes to review (sent to the PM and the pre-merge reviewer) */ `
+  ALTER TABLE task_meta ADD COLUMN handover TEXT;
+  `,
 ];

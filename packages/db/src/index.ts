@@ -115,6 +115,8 @@ export interface TaskMeta {
   acceptance: string[];
   /** Paths (files or folders) the task is expected to touch. */
   scope: string[];
+  /** The developer's note when handing the task over for review: how each criterion is met, what's left. */
+  handover?: string;
 }
 
 export type TaskInput = Omit<Task, 'projectId' | 'agentId'>;
@@ -617,20 +619,24 @@ export class CrewDb {
   }
 
   getTaskMeta(projectId: string, key: string): TaskMeta {
-    const r = this.sql.prepare('SELECT acceptance, scope FROM task_meta WHERE project_id = ? AND key = ?').get(projectId, key) as Row | undefined;
-    return { acceptance: JSON.parse(String(r?.acceptance ?? '[]')), scope: JSON.parse(String(r?.scope ?? '[]')) };
+    const r = this.sql.prepare('SELECT acceptance, scope, handover FROM task_meta WHERE project_id = ? AND key = ?').get(projectId, key) as Row | undefined;
+    return {
+      acceptance: JSON.parse(String(r?.acceptance ?? '[]')),
+      scope: JSON.parse(String(r?.scope ?? '[]')),
+      ...(r?.handover ? { handover: String(r.handover) } : {}),
+    };
   }
 
   /** Sets what "done" means and/or the files a task may touch. Fields left out are kept. */
   setTaskMeta(projectId: string, key: string, patch: Partial<TaskMeta>) {
     const cur = this.getTaskMeta(projectId, key);
-    const next = { acceptance: patch.acceptance ?? cur.acceptance, scope: patch.scope ?? cur.scope };
+    const next = { acceptance: patch.acceptance ?? cur.acceptance, scope: patch.scope ?? cur.scope, handover: patch.handover ?? cur.handover ?? null };
     this.sql
       .prepare(
-        `INSERT INTO task_meta (project_id, key, acceptance, scope) VALUES (?, ?, ?, ?)
-         ON CONFLICT(project_id, key) DO UPDATE SET acceptance = excluded.acceptance, scope = excluded.scope`,
+        `INSERT INTO task_meta (project_id, key, acceptance, scope, handover) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(project_id, key) DO UPDATE SET acceptance = excluded.acceptance, scope = excluded.scope, handover = excluded.handover`,
       )
-      .run(projectId, key, JSON.stringify(next.acceptance), JSON.stringify(next.scope));
+      .run(projectId, key, JSON.stringify(next.acceptance), JSON.stringify(next.scope), next.handover);
   }
 
   /** Scopes of every task that has one, with the task's current status (for overlap checks). */

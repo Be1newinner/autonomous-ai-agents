@@ -43,10 +43,12 @@ export function mergeTools(db: CrewDb, agents: AgentManager, messaging: Messagin
         let r = reviewed.get(cacheKey);
         if (!r) {
           const task = db.listTasks(project.id).find((t) => t.key === b.task_key);
+          const meta = db.getTaskMeta(project.id, b.task_key);
           r = await reviewTask(cfg, a, project, view.worktreePath, {
             taskKey: b.task_key,
             summary: task?.summary ?? b.task_key,
-            criteria: db.getTaskMeta(project.id, b.task_key).acceptance,
+            criteria: meta.acceptance,
+            handover: meta.handover,
             branch,
           });
           reviewed.set(cacheKey, r);

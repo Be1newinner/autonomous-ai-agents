@@ -213,7 +213,7 @@ test('crew.json, skills, models, Jira tools and task switching', async () => {
 
   // Workers can't close issues, but can send them to review.
   assert.equal((await tool(tN2, 'jira_transition', { key: s1, to: 'Done' })).status, 403);
-  assert.match((await tool(tN2, 'jira_transition', { key: s1, to: 'in review' })).body.text, /now "In Review"/);
+  assert.match((await tool(tN2, 'jira_transition', { key: s1, to: 'in review', handover: 'Login form with email + password in place; criteria met, nothing left.' })).body.text, /now "In Review"/);
   assert.equal((await tool(tA, 'jira_transition', { key: s1, to: 'Done' })).status, 200, 'the Lead can close');
 
   // The human assigns from the Board.
