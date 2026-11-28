@@ -294,6 +294,16 @@ if (manifest?.isLead) {
     },
     async (args) => run('merge_task', args, 60_000),
   );
+  server.registerTool(
+    'end_round',
+    {
+      description:
+        'Rhythm mode only: close the current round now. After this turn Crew restarts you in a fresh session with a short brief, and you assign the next round. ' +
+        'With Jira, Crew ends rounds on its own once every developer\'s task is merged; call this without Jira, or when a task can\'t be finished this round.',
+      inputSchema: {},
+    },
+    async (args) => run('end_round', args, 30_000),
+  );
 }
 
 await server.connect(new StdioServerTransport());

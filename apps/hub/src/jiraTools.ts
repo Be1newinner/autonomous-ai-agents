@@ -11,6 +11,7 @@ import type { Agent } from '@crew/shared/types';
 import { HttpError, type AgentManager } from './agents.ts';
 import type { JiraService } from './jira.ts';
 import { SYSTEM, type Messaging } from './messaging.ts';
+import type { Rhythm } from './rhythm.ts';
 import { verifyWork } from './verify.ts';
 import { criteriaText, descriptionHasCriteria, normalizeCriteria, normalizeScope, scopeOverlaps, specText } from './taskSpec.ts';
 
@@ -50,7 +51,7 @@ export interface JiraOps {
   tools: Record<string, Tool>;
 }
 
-export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, messaging: Messaging): JiraOps {
+export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, messaging: Messaging, rhythm?: Rhythm): JiraOps {
   const projectOf = (a: Agent) => {
     const p = db.getProject(a.projectId)!;
     if (!p.jira) throw new HttpError(400, 'Jira is not connected for this project.');
@@ -203,6 +204,7 @@ export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, mes
         const wt = agents.view(a).worktreePath;
         const changes = wt && existsSync(wt) ? await changeSummary(wt, (l && agents.view(l).branch) || null) : '';
         const criteria = db.getTaskMeta(a.projectId, key).acceptance;
+        const inRhythm = Boolean(rhythm?.enabled(a.projectId));
         tellLead(
           a,
           [
@@ -210,6 +212,7 @@ export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, mes
             criteria.length ? `Acceptance criteria:\n${criteriaText(criteria)}` : '',
             handover ? `Their handover note:\n${handover}` : '',
             changes,
+            inRhythm ? await rhythm!.progressLine(a.projectId) : '',
             `Next: if the note covers every criterion and the change looks the right size, call merge_task (agent "${a.handle}", task_key "${key}"). ` +
               (db.getProject(a.projectId)!.settings.reviewBeforeMerge
                 ? `It has a cheap model check the diff against the criteria and the note, so you don't need to read the whole diff yourself: open only files the note or the review leaves in doubt. `
@@ -220,7 +223,12 @@ export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, mes
             .join('\n\n'),
         );
         const p = db.getProject(a.projectId)!;
-        if (p.settings.autoPickTasks) {
+        if (inRhythm) {
+          // Rhythm mode: no next task until every developer has finished this round.
+          reply +=
+            ' Rhythm mode: the team works in rounds. Don\'t start anything else: end your turn now and wait. ' +
+            'If the Project Manager sends it back, fix it on the same branch; otherwise your next task comes when the next round starts.';
+        } else if (p.settings.autoPickTasks) {
           const next = await nextTask(a, key).catch(() => null);
           if (next) {
             const s = await startTask(db.getAgent(a.id)!, next.key);

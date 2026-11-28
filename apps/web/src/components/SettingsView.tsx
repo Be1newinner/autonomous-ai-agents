@@ -113,6 +113,7 @@ function GeneralCard({ project, onChanged }: { project: ProjectFull; onChanged: 
   const [requireAcceptance, setRequireAcceptance] = useState(s.requireAcceptance ?? true);
   const [reviewBeforeMerge, setReviewBeforeMerge] = useState(s.reviewBeforeMerge ?? true);
   const [questionsViaPm, setQuestionsViaPm] = useState(s.questionsViaPm ?? true);
+  const [rhythm, setRhythm] = useState(s.rhythm ?? false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [branches, setBranches] = useState<{ branches: string[]; suggested: string | null } | null>(null);
@@ -145,6 +146,7 @@ function GeneralCard({ project, onChanged }: { project: ProjectFull; onChanged: 
           requireAcceptance,
           reviewBeforeMerge,
           questionsViaPm,
+          rhythm,
         },
       });
       setSaved(true);
@@ -266,6 +268,17 @@ function GeneralCard({ project, onChanged }: { project: ProjectFull; onChanged: 
             Developers ask the Project Manager, not you
             <span className="block text-xs text-muted">
               Only the Project Manager brings questions to you. A developer left waiting {PM_ANSWER_WAIT_MIN} minutes for an answer gets another task from the Project Manager.
+            </span>
+          </span>
+        </label>
+        <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" className="mt-1" checked={rhythm} onChange={(e) => setRhythm(e.target.checked)} />
+          <span>
+            Developers work in rhythm (rounds)
+            <span className="block text-xs text-muted">
+              Every developer gets one task per round. Whoever finishes first waits for the others; the Project Manager keeps reviewing and merging. When
+              every developer's task is merged, the Project Manager restarts in a fresh session to save tokens and assigns the next round. With Jira, Crew
+              detects the end of a round on its own; without Jira, the Project Manager ends it with <code>end_round</code>.
             </span>
           </span>
         </label>

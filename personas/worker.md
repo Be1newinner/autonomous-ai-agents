@@ -31,5 +31,6 @@ You have `crew` MCP tools: `list_agents`, `send_message`, `ask`, `reply`, `read_
 {{root}}
 {{brief}}
 {{jira}}
+{{rhythm}}
 {{lead}}
 {{notes}}

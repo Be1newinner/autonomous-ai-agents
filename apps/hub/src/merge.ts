@@ -9,8 +9,9 @@ import { SYSTEM, type Messaging } from './messaging.ts';
 import type { HubConfig } from './config.ts';
 import { reviewTask } from './taskReview.ts';
 import { git } from '@crew/git-worktrees';
+import type { Rhythm } from './rhythm.ts';
 
-export function mergeTools(db: CrewDb, agents: AgentManager, messaging: Messaging, cfg: HubConfig) {
+export function mergeTools(db: CrewDb, agents: AgentManager, messaging: Messaging, cfg: HubConfig, rhythm?: Rhythm) {
   /** Review verdicts by branch head, so retrying a merge doesn't pay for the same review twice. */
   const reviewed = new Map<string, { verdict: 'pass' | 'fail' | 'inconclusive'; text: string }>();
   return {
@@ -66,7 +67,10 @@ export function mergeTools(db: CrewDb, agents: AgentManager, messaging: Messagin
       const result = await mergeBranchInto(view.worktreePath, branch, `Merge ${b.task_key} (@${dev.handle}) into ${mine}`);
       db.audit(a.handle, 'task.merge', dev.id, { task: b.task_key, branch, into: mine, status: result.status });
 
-      if (result.status === 'already-merged') return `${b.task_key} (${branch}) is already merged into ${mine}.`;
+      if (result.status === 'already-merged') {
+        rhythm?.recordMerge(a.projectId, dev.handle, b.task_key);
+        return `${b.task_key} (${branch}) is already merged into ${mine}.`;
+      }
       if (result.status === 'conflict') {
         messaging.send({
           projectId: a.projectId,
@@ -85,8 +89,11 @@ export function mergeTools(db: CrewDb, agents: AgentManager, messaging: Messagin
         from: SYSTEM,
         to: dev.handle,
         kind: 'system',
-        body: `[crew] ${b.task_key} was merged into ${mine} by the Project Manager. Nothing more to do for it.`,
+        body:
+          `[crew] ${b.task_key} was merged into ${mine} by the Project Manager. Nothing more to do for it.` +
+          (rhythm?.enabled(a.projectId) ? ' Wait for the next round: end your turn; the Project Manager assigns your next task.' : ''),
       });
+      rhythm?.recordMerge(a.projectId, dev.handle, b.task_key);
       return `${reviewNote}Merged ${b.task_key} (${branch}) into ${mine} at ${result.head}:\n${result.commits.map((c) => '  ' + c).join('\n')}`;
     },
   };

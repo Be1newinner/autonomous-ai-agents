@@ -31,6 +31,7 @@ export const DEFAULT_PROJECT_SETTINGS: ProjectSettings = {
   requireAcceptance: true,
   reviewBeforeMerge: true,
   questionsViaPm: true,
+  rhythm: false,
 };
 
 function parseSettings(raw: unknown): ProjectSettings {

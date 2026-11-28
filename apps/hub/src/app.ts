@@ -18,6 +18,7 @@ import { ProjectConfigService } from './projectConfig.ts';
 import { openSecretStore, type SecretStore } from './secrets.ts';
 import { ReviewService } from './reviews.ts';
 import { mergeTools } from './merge.ts';
+import { Rhythm } from './rhythm.ts';
 import { PmQuestions } from './pmQuestions.ts';
 import { z } from 'zod';
 
@@ -96,7 +97,8 @@ export function createHub(cfg: HubConfig, dbFile: string, opts: HubOptions = {})
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/health', (_req, res) => res.json({ ok: true, app: HUB_APP_ID }));
-  const ops = jiraOps(db, agents, jira, messaging);
+  const rhythm = new Rhythm(db, agents);
+  const ops = jiraOps(db, agents, jira, messaging, rhythm);
   const reviews = new ReviewService(db, bus, agents, messaging, cfg);
   const reviewTool = {
     request_review: (a: import('@crew/shared/types').Agent, body: unknown) => {
@@ -151,7 +153,7 @@ export function createHub(cfg: HubConfig, dbFile: string, opts: HubOptions = {})
       );
     },
   };
-  app.use('/internal', rejectBrowsers, internalRouter(db, agents, messaging, { ...ops.tools, ...reviewTool, ...mergeTools(db, agents, messaging, cfg) }, reviews, pmQuestions));
+  app.use('/internal', rejectBrowsers, internalRouter(db, agents, messaging, { ...ops.tools, ...reviewTool, ...mergeTools(db, agents, messaging, cfg, rhythm), end_round: (a) => rhythm.endRound(a) }, reviews, pmQuestions));
   app.use('/api', cors(cfg), requireUserToken(cfg), apiRouter(db, agents, messaging, { jira, jiraOps: ops, config, skillsFor, reviews }));
   app.use((_req, res) => res.status(404).json({ error: 'Not found' }));
 
