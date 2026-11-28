@@ -1,5 +1,5 @@
 // REST API for the Crew UI (Electron + Next.js) and the `crew` CLI.
-import { basename } from 'node:path';
+import { basename, dirname } from 'node:path';
 import { chatFromTranscriptFile } from '../transcript.ts';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
@@ -16,7 +16,7 @@ import type { ReviewService } from '../reviews.ts';
 import type { Agent } from '@crew/shared/types';
 import type { ProjectConfigService } from '../projectConfig.ts';
 import { ensureLead } from '../lead.ts';
-import { checkClaudeBinary, detectClaudeInstalls, launcherConfigDir, type ClaudeInstall } from '../claudeInstalls.ts';
+import { checkClaudeBinary, detectClaudeInstalls, resolveClaude, type ClaudeInstall } from '../claudeInstalls.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
@@ -114,7 +114,8 @@ export function apiRouter(db: CrewDb, agents: AgentManager, messaging: Messaging
       const bin = absPath(b.claudeBin);
       const check = await checkClaudeBinary(bin);
       if (!check.ok) throw new HttpError(400, check.error);
-      b.claudeBin = bin;
+      // The raw binary behind a launcher (claude-real behind claude-tsd) would skip the launcher's account.
+      b.claudeBin = check.launcher ?? bin;
     } else if (b.claudeBin !== undefined) b.claudeBin = null;
     if (b.claudeConfigDir) b.claudeConfigDir = absPath(b.claudeConfigDir);
     else if (b.claudeConfigDir !== undefined) b.claudeConfigDir = null;
@@ -215,20 +216,24 @@ export function apiRouter(db: CrewDb, agents: AgentManager, messaging: Messaging
     if (!installCache || Date.now() - installCache.at > 60_000) {
       installCache = { at: Date.now(), list: await detectClaudeInstalls({ defaultBin: process.env.CREW_CLAUDE_BIN }) };
     }
+    // One entry per account (config folder), however many installs or agents point at it.
+    // claudeBin/claudeConfigDir are what an agent is set to when switched onto it.
     type Acct = { key: string; label: string; claudeBin: string | null; claudeConfigDir: string | null; agents: string[]; usageLimit: UsageLimit | null };
+    const list = db.listAgents(p.id);
     const out = new Map<string, Acct>();
-    const add = (bin: string | null, dir: string | null, label: string, handle?: string) => {
-      const probe = { ...db.listAgents(p.id)[0]!, claudeBin: bin, claudeConfigDir: dir };
+    const add = (bin: string | null, dir: string | null) => {
+      const probe = { ...list[0]!, claudeBin: bin, claudeConfigDir: dir };
       const key = agents.accountKeyOf(probe);
-      const cur = out.get(key) ?? { key, label, claudeBin: bin, claudeConfigDir: dir, agents: [], usageLimit: agents.usageLimitFor(probe) };
-      if (handle) cur.agents.push(handle);
-      out.set(key, cur);
-    };
-    if (db.listAgents(p.id).length) {
-      for (const a of db.listAgents(p.id)) {
-        add(a.claudeBin, a.claudeConfigDir, a.claudeConfigDir ? `Config ${a.claudeConfigDir}` : (a.claudeBin ?? 'Default Claude account'), a.handle);
+      if (!out.has(key)) {
+        const own = resolveClaude(bin ?? process.env.CREW_CLAUDE_BIN ?? 'claude', dir).configDir;
+        out.set(key, { key, label: accountLabel(own), claudeBin: bin, claudeConfigDir: dir, agents: [], usageLimit: agents.usageLimitFor(probe) });
       }
-      for (const i of installCache.list) if (i.configDir) add(i.path, i.configDir, `${basename(i.path)} (${i.configDir})`);
+      return out.get(key)!;
+    };
+    if (list.length) {
+      add(null, null); // your main ~/.claude account
+      for (const i of installCache.list) if (i.configDir) add(i.path, null); // launchers with their own account
+      for (const a of list) add(a.claudeBin, a.claudeConfigDir).agents.push(a.handle);
     }
     res.json([...out.values()]);
   });
@@ -370,7 +375,7 @@ export function apiRouter(db: CrewDb, agents: AgentManager, messaging: Messaging
     const p = project(req.params.id);
     // An agent with its own Claude config folder sees the skills installed there.
     const forAgent = typeof req.query.agentId === 'string' ? db.getAgent(req.query.agentId) : null;
-    const launcherDir = forAgent?.claudeBin ? launcherConfigDir(forAgent.claudeBin) : null;
+    const launcherDir = forAgent?.claudeBin ? resolveClaude(forAgent.claudeBin, null).configDir : null;
     const skills = svc.skillsFor(p, { refresh: req.query.refresh === '1', claudeDir: launcherDir ?? forAgent?.claudeConfigDir ?? null });
     const list = db.listAgents(p.id);
     res.json(skills.map((s) => ({ ...s, agents: list.filter((a) => a.skills.includes(s.name)).map((a) => a.handle) })));
@@ -776,4 +781,12 @@ export function apiRouter(db: CrewDb, agents: AgentManager, messaging: Messaging
   });
 
   return r;
+}
+
+/** "Main account (~/.claude)", or the account's folder, e.g. "~/.tsd" for ~/.tsd/config. */
+function accountLabel(configDir: string | null): string {
+  if (!configDir) return 'Main account (~/.claude)';
+  const dir = basename(configDir) === 'config' ? dirname(configDir) : configDir;
+  const home = homedir();
+  return dir.startsWith(home + '/') ? '~' + dir.slice(home.length) : dir;
 }

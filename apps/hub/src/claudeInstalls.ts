@@ -59,6 +59,37 @@ export function launcherConfigDir(bin: string, home = homedir()): string | null 
   }
 }
 
+/**
+ * If `bin` is the real binary behind a launcher script in the same folder
+ * (e.g. `claude-tsd` sets CLAUDE_CONFIG_DIR, then runs `claude-real`), that
+ * launcher. Running the binary directly would skip the launcher's account and
+ * silently use the default ~/.claude login instead.
+ */
+export function wrappingLauncher(bin: string, home = homedir()): string | null {
+  if (!isAbsolute(bin) || launcherConfigDir(bin, home)) return null;
+  const name = basename(bin).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const runsBin = new RegExp(`(^|[/"'\\s])${name}(["'\\s]|$)`, 'm');
+  for (const f of claudeFilesIn(dirname(bin))) {
+    if (f === bin || !launcherConfigDir(f, home)) continue;
+    try {
+      if (runsBin.test(readFileSync(f, 'utf8'))) return f;
+    } catch {
+      /* unreadable: not ours */
+    }
+  }
+  return null;
+}
+
+/**
+ * The program and Claude account an agent really runs with: a wrapped binary
+ * is swapped for its launcher, and a launcher's own CLAUDE_CONFIG_DIR wins
+ * over the agent's config folder setting.
+ */
+export function resolveClaude(bin: string, configDir: string | null, home = homedir()): { bin: string; configDir: string | null } {
+  const b = wrappingLauncher(bin, home) ?? bin;
+  return { bin: b, configDir: (isAbsolute(b) ? launcherConfigDir(b, home) : null) ?? configDir };
+}
+
 function isExecutableFile(p: string) {
   try {
     if (!statSync(p).isFile()) return false;
@@ -155,11 +186,14 @@ export async function detectClaudeInstalls(o: DetectOptions = {}): Promise<Claud
       configDir: launcherConfigDir(c.path, o.home),
     })),
   );
-  return installs.filter((i) => i.version !== null).sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
+  return installs
+    .filter((i) => i.version !== null && !wrappingLauncher(i.path, o.home))
+    .sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
 }
 
 export type BinaryCheck =
-  | { ok: true; version: string; configDir: string | null }
+  /** `launcher`: `p` is the binary behind this launcher, which should be run instead (and is described here). */
+  | { ok: true; version: string; configDir: string | null; launcher?: string }
   | { ok: false; error: string; candidates?: ClaudeInstall[] };
 
 /** Claude Code programs inside a folder the human pointed at (the folder, bin/, local/, node_modules/.bin, versions/*). */
@@ -176,7 +210,7 @@ export async function findInFolder(dir: string): Promise<ClaudeInstall[]> {
   const seen = new Set<string>();
   const out: ClaudeInstall[] = [];
   for (const f of files) {
-    if (seen.has(f)) continue;
+    if (seen.has(f) || wrappingLauncher(f)) continue;
     seen.add(f);
     const version = await claudeVersion(f);
     if (!version) continue;
@@ -199,5 +233,7 @@ export async function checkClaudeBinary(p: string): Promise<BinaryCheck> {
   if (!isExecutableFile(p)) return { ok: false, error: `${p} is not an executable file` };
   const version = await claudeVersion(p);
   if (!version) return { ok: false, error: `${p} doesn't look like Claude Code (\`--version\` didn't say so)` };
+  const launcher = wrappingLauncher(p);
+  if (launcher) return { ok: true, version, configDir: launcherConfigDir(launcher), launcher };
   return { ok: true, version, configDir: launcherConfigDir(p) };
 }

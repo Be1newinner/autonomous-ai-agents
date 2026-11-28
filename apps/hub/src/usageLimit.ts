@@ -1,3 +1,5 @@
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
 // Spots Claude Code's "usage limit reached" messages in an agent's terminal
 // output, so the Project Manager can move the agent to another Claude account.
 import type { UsageLimit } from '@crew/shared/types';
@@ -57,8 +59,11 @@ export function detectUsageLimit(text: string, now = new Date()): UsageLimit | n
   return { hitAt: now.toISOString(), message: line, resetText, resetAt: resetAt?.toISOString() ?? null };
 }
 
-/** Which Claude account an agent uses: its launcher/binary plus config folder. */
-export const accountKey = (claudeBin: string, configDir: string | null) => `${configDir ?? '~default'}\0${configDir ? '' : claudeBin}`;
+/**
+ * Which Claude account an agent uses: the config folder it really runs with
+ * (after launchers are resolved). Every install without one shares ~/.claude.
+ */
+export const accountKey = (configDir: string | null) => resolve(configDir ?? join(homedir(), '.claude'));
 
 /** Without a parseable reset time, assume the limit lifts after this long (the 5-hour window). */
 export const FALLBACK_LIMIT_MS = 5 * 3600_000;

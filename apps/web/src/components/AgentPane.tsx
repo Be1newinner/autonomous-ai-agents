@@ -242,7 +242,8 @@ function UsageLimitBar({ agent, onError }: { agent: AgentView; onError: (msg: st
       .catch(() => setAccounts([]));
   }, [agent.projectId]);
 
-  const others = accounts.filter((a) => !(a.claudeBin === agent.claudeBin && a.claudeConfigDir === agent.claudeConfigDir));
+  // Every account except the one this agent is on (the hub groups installs by account).
+  const others = accounts.filter((a) => !a.agents.includes(agent.handle));
   const chosen = others.find((a) => a.key === pick);
 
   async function run(fn: () => Promise<unknown>) {

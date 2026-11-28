@@ -53,7 +53,10 @@ export function ClaudeSection({
   const [custom, setCustom] = useState(false);
   // Once installs are known, a saved path that isn't one of them is a custom path.
   useEffect(() => {
-    if (installs && bin && !installs.some((i) => i.path === bin)) setCustom(true);
+    if (installs && bin && !installs.some((i) => i.path === bin)) {
+      setCustom(true);
+      check(bin); // also catches a saved raw binary that should run through its launcher
+    }
   }, [installs]);
   const selectValue = custom ? CUSTOM : bin && def?.path === bin ? '' : bin;
 
@@ -61,9 +64,19 @@ export function ClaudeSection({
     setBinCheck(null);
     setCandidates([]);
     if (!path.trim()) return;
-    type Check = { binary: { ok: boolean; version?: string; error?: string; configDir?: string | null; candidates?: ClaudeInstall[] } };
+    type Check = {
+      binary: { ok: boolean; version?: string; error?: string; configDir?: string | null; launcher?: string; candidates?: ClaudeInstall[] };
+    };
     const r: Check = await api<Check>('POST', '/claude/check', { path }).catch((e: Error) => ({ binary: { ok: false, error: e.message } }));
-    if (r.binary.ok) {
+    if (r.binary.ok && r.binary.launcher) {
+      // The raw binary behind a launcher: running it directly would skip the launcher's account.
+      const launcher = r.binary.launcher;
+      setCustom(!installs?.some((x) => x.path === launcher));
+      onChange({ bin: launcher, configDir });
+      setBinCheck(
+        `✓ Switched to ${tilde(launcher)}: ${tilde(path)} is the program it runs, and running that directly would use your default Claude account instead of ${r.binary.configDir ? tilde(r.binary.configDir) : 'the launcher\'s'}. Save to apply.`,
+      );
+    } else if (r.binary.ok) {
       setBinCheck(`✓ Claude Code ${r.binary.version}${r.binary.configDir ? `, uses its own account: ${tilde(r.binary.configDir)}` : ''}`);
     } else {
       // A folder (like ~/.gsb): offer the Claude Code programs found inside it.

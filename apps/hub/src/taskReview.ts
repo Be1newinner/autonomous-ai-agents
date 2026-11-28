@@ -7,7 +7,7 @@ import { mkdirSync } from 'node:fs';
 import { git } from '@crew/git-worktrees';
 import type { Agent, Project } from '@crew/shared/types';
 import { agentEnv } from './agents.ts';
-import { launcherConfigDir } from './claudeInstalls.ts';
+import { launcherConfigDir, wrappingLauncher } from './claudeInstalls.ts';
 import type { HubConfig } from './config.ts';
 
 export const REVIEW_MODEL = process.env.CREW_REVIEW_MODEL ?? 'haiku';
@@ -92,7 +92,7 @@ export async function reviewTask(
   const d = await diffFor(cwd, info.branch).catch(() => null);
   if (!d || !d.diff.trim()) return { verdict: 'inconclusive', text: 'There is no diff to review.' };
 
-  const bin = lead.claudeBin ?? cfg.claudeBin;
+  const bin = wrappingLauncher(lead.claudeBin ?? cfg.claudeBin) ?? lead.claudeBin ?? cfg.claudeBin;
   const env = agentEnv(process.env);
   if (lead.claudeConfigDir && !(bin.startsWith('/') && launcherConfigDir(bin))) {
     mkdirSync(lead.claudeConfigDir, { recursive: true });

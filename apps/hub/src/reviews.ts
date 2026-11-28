@@ -10,7 +10,7 @@ import type { Agent, Review, ReviewOption } from '@crew/shared/types';
 import { agentEnv, HttpError, type AgentManager } from './agents.ts';
 import type { Bus } from './bus.ts';
 import type { HubConfig } from './config.ts';
-import { launcherConfigDir } from './claudeInstalls.ts';
+import { launcherConfigDir, wrappingLauncher } from './claudeInstalls.ts';
 import { mainModel } from './models.ts';
 import { HUMAN, type Messaging } from './messaging.ts';
 
@@ -162,7 +162,7 @@ export class ReviewService {
     const dev = r.agentId ? this.db.getAgent(r.agentId) : null;
     const cwd = (dev && this.agents.view(dev).worktreePath) || project.repoPath;
 
-    const bin = lead?.claudeBin ?? this.cfg.claudeBin;
+    const bin = wrappingLauncher(lead?.claudeBin ?? this.cfg.claudeBin) ?? lead?.claudeBin ?? this.cfg.claudeBin;
     const model = lead ? mainModel(lead, project.settings) : project.settings.defaultModel;
     const env = agentEnv(process.env);
     if (lead?.claudeConfigDir && !(bin.startsWith('/') && launcherConfigDir(bin))) {

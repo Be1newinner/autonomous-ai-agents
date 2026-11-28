@@ -63,6 +63,12 @@ test('limit is detected, shared by the account, and switched manually', async ()
   const a1 = accounts.find((a) => a.claudeConfigDir === join(tmp, 'acct1'));
   const a2 = accounts.find((a) => a.claudeConfigDir === join(tmp, 'acct2'));
   assert.ok(a1.usageLimit && !a2.usageLimit);
+  // One entry per account: main ~/.claude plus the two config folders, each with its agents.
+  // (Launchers installed on this machine may add their accounts too; each still appears once.)
+  assert.equal(accounts[0].label, 'Main account (~/.claude)');
+  assert.equal(new Set(accounts.map((a) => a.key)).size, accounts.length, JSON.stringify(accounts));
+  assert.equal(accounts.filter((a) => a.claudeConfigDir?.startsWith(tmp)).length, 2);
+  assert.deepEqual(a1.agents, ['dev1']);
 
   // The PM is told.
   const msgs = (await api('GET', `/projects/${p.id}/messages`)).body;

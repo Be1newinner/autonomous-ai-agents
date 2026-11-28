@@ -34,6 +34,8 @@ export interface HandoffInput {
   worktreePath: string;
   transcriptPath: string | null;
   contextTokens: number;
+  /** Why the old session isn't resumed: it grew too large (default), or the agent now runs on another Claude account. */
+  reason?: 'context' | 'account';
   spec?: { acceptance: readonly string[]; scope: readonly string[] };
 }
 
@@ -49,7 +51,9 @@ export async function buildHandoff(i: HandoffInput): Promise<string> {
     }
   }
   const parts = [
-    `[crew] Fresh session. Your previous one reached about ${Math.round(i.contextTokens / 1000)}k tokens of context, so Crew started a clean one to keep each turn cheap and focused. Nothing is lost: the work is in your worktree.`,
+    i.reason === 'account'
+      ? '[crew] Fresh session. You now run on a different Claude account, which can\'t open your previous conversation, so Crew started a clean one. Nothing is lost: the work is in your worktree.'
+      : `[crew] Fresh session. Your previous one reached about ${Math.round(i.contextTokens / 1000)}k tokens of context, so Crew started a clean one to keep each turn cheap and focused. Nothing is lost: the work is in your worktree.`,
     `Task: ${i.taskKey.startsWith('local-') ? 'none assigned' : i.taskKey} · branch ${i.branch}`,
     commits ? `Recent commits:\n${commits}` : '',
     dirty ? `Uncommitted changes:\n${dirty.split('\n').slice(0, 15).join('\n')}` : 'No uncommitted changes.',

@@ -1,7 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
 import * as pty from '@lydell/node-pty';
 import type { CrewDb } from '@crew/db';
 import { branchExists, currentBranch, defaultBaseBranch, ensureWorktree } from '@crew/git-worktrees';
@@ -13,7 +14,7 @@ import { writeAgentFiles } from './agentFiles.ts';
 import { usageFromFile } from './usage.ts';
 import { buildHandoff, shouldStartFresh } from './handoff.ts';
 import { mainModel, subagentModel } from './models.ts';
-import { launcherConfigDir } from './claudeInstalls.ts';
+import { resolveClaude } from './claudeInstalls.ts';
 import { accountKey, detectUsageLimit, limitActive, stripAnsi } from './usageLimit.ts';
 
 const HUMAN_ACTOR = 'human';
@@ -181,9 +182,7 @@ export class AgentManager {
 
   /** The Claude account (config folder / launcher) an agent runs on. */
   accountKeyOf(agent: Agent): string {
-    const bin = agent.claudeBin ?? this.cfg.claudeBin;
-    const configDir = (bin.startsWith('/') ? launcherConfigDir(bin) : null) ?? agent.claudeConfigDir;
-    return accountKey(bin, configDir);
+    return accountKey(resolveClaude(agent.claudeBin ?? this.cfg.claudeBin, agent.claudeConfigDir).configDir);
   }
 
   /** The usage limit this agent's account is currently at, or null (expired limits are dropped). */
@@ -381,9 +380,9 @@ export class AgentManager {
     initialScrollback: string[],
   ): Promise<AgentView> {
     const agentId = agent.id;
-    const claudeBin = agent.claudeBin ?? this.cfg.claudeBin;
     // A launcher script that sets CLAUDE_CONFIG_DIR itself decides the account (and so the skills).
-    const effectiveConfigDir = (claudeBin.startsWith('/') ? launcherConfigDir(claudeBin) : null) ?? agent.claudeConfigDir;
+    // A raw binary that a launcher wraps (claude-real behind claude-tsd) runs through that launcher.
+    const { bin: claudeBin, configDir: effectiveConfigDir } = resolveClaude(agent.claudeBin ?? this.cfg.claudeBin, agent.claudeConfigDir);
     const startedFrom = await this.startBranchFor(agent);
     const token = randomBytes(24).toString('base64url');
     const env = this.agentProcessEnv(agent, project, token);
@@ -401,18 +400,22 @@ export class AgentManager {
     // A session whose context has grown large is not resumed: every turn would re-read all of it.
     // Start clean with a compact handoff instead.
     const tooBig = Boolean(resumable && last && shouldStartFresh(last.contextTokens));
-    const canResume = resumable && !tooBig;
-    if (tooBig && last) {
+    // Saved under another Claude account (the agent's account was changed): that account's
+    // conversation can't be resumed from this one, so hand off to a fresh session too.
+    const otherAccount = Boolean(resumable && last && savedUnderOtherAccount(last.transcriptPath!, effectiveConfigDir));
+    const canResume = resumable && !tooBig && !otherAccount;
+    if ((tooBig || otherAccount) && last) {
       const handoff = await buildHandoff({
         taskKey,
         branch: wt.branch,
         worktreePath: wt.path,
         transcriptPath: last.transcriptPath,
         contextTokens: last.contextTokens,
+        reason: otherAccount ? 'account' : 'context',
         spec: this.db.getTaskMeta(project.id, taskKey),
       }).catch(() => null);
       if (handoff) opts = { ...opts, initialPrompt: opts.initialPrompt ? `${handoff}\n\n---\n\n${opts.initialPrompt}` : handoff };
-      this.db.audit('crew', 'session.handoff', agentId, { contextTokens: last.contextTokens });
+      this.db.audit('crew', 'session.handoff', agentId, { contextTokens: last.contextTokens, accountChanged: otherAccount });
     }
     const claudeSessionId = canResume ? last!.claudeSessionId : randomUUID();
     const model = mainModel(agent, project.settings);
@@ -741,4 +744,15 @@ export class HttpError extends Error {
     super(message);
     this.status = status;
   }
+}
+
+/**
+ * True when a transcript (`<config dir>/projects/<project>/<session>.jsonl`)
+ * belongs to a different Claude config folder than `configDir` (null = ~/.claude).
+ */
+export function savedUnderOtherAccount(transcriptPath: string, configDir: string | null): boolean {
+  const i = transcriptPath.lastIndexOf('/projects/');
+  if (i < 0) return false;
+  const savedIn = resolve(transcriptPath.slice(0, i));
+  return savedIn !== resolve(configDir ?? join(homedir(), '.claude'));
 }

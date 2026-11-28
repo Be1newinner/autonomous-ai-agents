@@ -3,7 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -66,17 +66,25 @@ test('finds self-contained setups like ~/.gsb (claude-* launchers), and searches
   const found = await detectClaudeInstalls({ home, pathEnv: '' });
   assert.deepEqual(
     found.map((i) => [i.path.replace(home, '~'), i.version, i.source, i.configDir?.replace(home, '~') ?? null]).sort(),
-    [
-      ['~/.gsb/bin/claude-gsb', '2.1.322', '~/.gsb', '~/.gsb/config'],
-      ['~/.gsb/bin/claude-real', '2.1.322', '~/.gsb', null],
-    ],
+    // claude-real is hidden: it's what claude-gsb runs, and running it directly would skip the gsb account.
+    [['~/.gsb/bin/claude-gsb', '2.1.322', '~/.gsb', '~/.gsb/config']],
   );
 
-  // Typing the folder itself lists what's inside, launcher first.
+  // Typing the folder itself lists what's inside (the launcher, not the binary it wraps).
   const r = await checkClaudeBinary(join(home, '.gsb'));
   assert.equal(r.ok, false);
   assert.match(r.error, /is a folder/);
-  assert.deepEqual(r.candidates.map((c) => c.path.replace(home, '~')), ['~/.gsb/bin/claude-gsb', '~/.gsb/bin/claude-real']);
+  assert.deepEqual(r.candidates.map((c) => c.path.replace(home, '~')), ['~/.gsb/bin/claude-gsb']);
+
+  // Picking the wrapped binary points at its launcher instead, and resolves to the launcher's account.
+  const { wrappingLauncher, resolveClaude } = await import('../src/claudeInstalls.ts');
+  assert.equal(wrappingLauncher(real, home), launcher);
+  assert.equal(wrappingLauncher(launcher, home), null);
+  const wrapped = await checkClaudeBinary(real);
+  assert.equal(wrapped.ok, true);
+  assert.equal(wrapped.launcher, launcher);
+  assert.deepEqual(resolveClaude(real, '/elsewhere', home), { bin: launcher, configDir: join(home, '.gsb/config') });
+  assert.deepEqual(resolveClaude('claude', '/elsewhere', home), { bin: 'claude', configDir: '/elsewhere' });
   assert.match((await checkClaudeBinary(join(home, '.tools'))).error, /no Claude Code program was found/);
 });
 
@@ -177,8 +185,37 @@ test('an agent runs the Claude Code install and config folder chosen for it', as
   assert.equal(created.body.claudeBin, alt);
   assert.equal(created.body.claudeConfigDir, configDir);
 
+  // Choosing the raw binary behind a launcher (claude-real behind claude-acct) saves the launcher,
+  // so the agent really runs on the launcher's account instead of the default ~/.claude login.
+  const acctReal = join(tmp, 'acct/bin/claude-real');
+  mkdirSync(dirname(acctReal), { recursive: true });
+  copyFileSync(join(here, 'fixtures/fake-claude.mjs'), acctReal);
+  chmodSync(acctReal, 0o755);
+  const acctLauncher = join(tmp, 'acct/bin/claude-acct');
+  writeFileSync(acctLauncher, `#!/usr/bin/env bash\nexport CLAUDE_CONFIG_DIR="${join(tmp, 'acct/config')}"\nexec "${acctReal}" "$@"\n`);
+  chmodSync(acctLauncher, 0o755);
+  const viaRaw = await api('PATCH', `/agents/${pm.id}`, { claudeBin: acctReal, claudeConfigDir: null });
+  assert.equal(viaRaw.body.claudeBin, acctLauncher, 'saved as the launcher');
+  rmSync(join(process.env.CREW_HOME, 'fake-project-manager.json'), { force: true });
+  await api('POST', `/agents/${pm.id}/start`, {});
+  const l2 = await waitFor(() => launch('project-manager'));
+  assert.equal(l2.env.CLAUDE_CONFIG_DIR, join(tmp, 'acct/config'), "runs on the launcher's account");
+  await api('POST', `/projects/${p.id}/stop-all`);
+
   // Back to the default.
   assert.equal((await api('PATCH', `/agents/${pm.id}`, { claudeBin: null, claudeConfigDir: null })).body.claudeBin, null);
+});
+
+test("a session saved under another Claude account isn't resumed", async () => {
+  const { savedUnderOtherAccount } = await import('../src/agents.ts');
+  const { homedir } = await import('node:os');
+  const t = (dir) => join(dir, 'projects/-repo/abc.jsonl');
+  assert.equal(savedUnderOtherAccount(t('/a/config'), '/a/config'), false);
+  assert.equal(savedUnderOtherAccount(t('/a/config'), '/a/config/'), false);
+  assert.equal(savedUnderOtherAccount(t('/a/config'), '/b/config'), true);
+  assert.equal(savedUnderOtherAccount(t(join(homedir(), '.claude')), null), false, 'null = ~/.claude');
+  assert.equal(savedUnderOtherAccount(t(join(homedir(), '.claude')), '/b/config'), true);
+  assert.equal(savedUnderOtherAccount('/somewhere/odd.jsonl', '/b/config'), false, 'unknown layout: leave resume alone');
 });
 
 test('the Project Manager can use its own Jira account, or fall back to the admin account', async () => {
