@@ -45,6 +45,8 @@ interface Live {
   pendingNudge: boolean;
   /** Initial prompt for a restart into another task's worktree, applied when the agent goes idle. */
   pendingSwitch: string | null;
+  /** The pending switch starts a new conversation instead of resuming this worktree's last one. */
+  pendingFresh?: boolean;
   stopping: boolean;
   /** Recent terminal text (ANSI stripped), for spotting messages split across chunks. */
   limitTail: string;
@@ -68,8 +70,16 @@ export interface StartOptions {
 
 export class AgentManager {
   private live = new Map<string, Live>();
+  /** agent id -> last terminal size the UI reported. */
+  private sizes = new Map<string, { cols: number; rows: number }>();
   /** Set during Hub shutdown so delayed restarts don't run against a closed database. */
   private closing = false;
+  private statusListeners: ((agentId: string, status: AgentStatus) => void)[] = [];
+
+  /** Called after every status change (e.g. the round tracker in rhythm mode watches for an idle PM). */
+  onStatus(fn: (agentId: string, status: AgentStatus) => void) {
+    this.statusListeners.push(fn);
+  }
   private preparing = new Map<string, Preparing>();
   private byToken = new Map<string, string>();
   /** Usage limits hit, per Claude account (an account is shared by every agent that runs on it). */
@@ -435,8 +445,8 @@ export class AgentManager {
     try {
       proc = pty.spawn(claudeBin, args, {
         name: 'xterm-256color',
-        cols: opts.cols ?? 120,
-        rows: opts.rows ?? 36,
+        cols: opts.cols ?? this.sizes.get(agentId)?.cols ?? 120,
+        rows: opts.rows ?? this.sizes.get(agentId)?.rows ?? 36,
         cwd: wt.path,
         env,
       });
@@ -561,11 +571,19 @@ export class AgentManager {
     l.proc.write(data);
   }
 
+  /**
+   * The UI's terminal size. Remembered even while no process runs, so every restart
+   * (task switch, Restart, auto-start) launches Claude at the pane's real width. A PTY
+   * wider than the pane makes Claude's redraws wrap, leaving repeated and garbled lines.
+   */
   resize(agentId: string, cols: number, rows: number) {
+    if (!(cols >= 10 && rows >= 4 && cols <= 500 && rows <= 300)) return;
+    const size = { cols: Math.floor(cols), rows: Math.floor(rows) };
+    this.sizes.set(agentId, size);
     const l = this.live.get(agentId);
-    if (!l || cols < 10 || rows < 4 || cols > 500 || rows > 300) return;
+    if (!l) return;
     try {
-      l.proc.resize(Math.floor(cols), Math.floor(rows));
+      l.proc.resize(size.cols, size.rows);
     } catch {}
   }
 
@@ -579,6 +597,13 @@ export class AgentManager {
     this.publish(agentId);
     if (status === 'idle' && l.pendingSwitch) return this.performSwitch(agentId);
     if (status === 'idle' && l.pendingNudge) this.nudge(agentId);
+    for (const fn of this.statusListeners) {
+      try {
+        fn(agentId, status);
+      } catch (err) {
+        console.error('[agents] status listener failed', err);
+      }
+    }
   }
 
   /**
@@ -586,13 +611,14 @@ export class AgentManager {
    * `prompt` as the first message. Runs when the agent next goes idle, so the
    * turn that requested it (e.g. jira_start) can finish cleanly.
    */
-  scheduleSwitch(agentId: string, prompt: string) {
+  scheduleSwitch(agentId: string, prompt: string, opts: { fresh?: boolean } = {}) {
     const l = this.live.get(agentId);
     if (!l) {
-      void this.start(agentId, { initialPrompt: prompt }).catch((err) => console.error('[agents] switch start failed', err));
+      void this.start(agentId, { initialPrompt: prompt, fresh: opts.fresh }).catch((err) => console.error('[agents] switch start failed', err));
       return;
     }
     l.pendingSwitch = prompt;
+    l.pendingFresh = Boolean(opts.fresh);
     l.statusDetail = 'switching task after this turn';
     this.publish(agentId);
     if (l.status === 'idle') this.performSwitch(agentId);
@@ -606,7 +632,9 @@ export class AgentManager {
     const l = this.live.get(agentId);
     if (!l?.pendingSwitch) return;
     const prompt = l.pendingSwitch;
+    const fresh = Boolean(l.pendingFresh);
     l.pendingSwitch = null;
+    l.pendingFresh = false;
     l.statusDetail = 'switching task';
     this.publish(agentId);
     // Give Claude a moment to finish writing its transcript after the Stop hook.
@@ -614,7 +642,7 @@ export class AgentManager {
       if (this.closing) return;
       await this.stop(agentId);
       try {
-        await this.start(agentId, { initialPrompt: prompt });
+        await this.start(agentId, { initialPrompt: prompt, fresh });
       } catch (err) {
         this.emit(agentId, `\r\n\x1b[31m[crew] couldn't switch task: ${(err as Error).message}\x1b[0m\r\n`);
         this.publish(agentId);

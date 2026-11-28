@@ -21,7 +21,7 @@ const env = Object.fromEntries(
 );
 writeFileSync(
   join(process.env.CREW_HOME, `fake-${process.env.CREW_AGENT}.json`),
-  JSON.stringify({ bin: process.argv[1], args: process.argv.slice(2), cwd: process.cwd(), env }),
+  JSON.stringify({ bin: process.argv[1], args: process.argv.slice(2), cwd: process.cwd(), env, cols: process.stdout.columns, rows: process.stdout.rows }),
 );
 process.stdout.write(`fake claude for @${process.env.CREW_AGENT} ready\r\n`);
 if (process.env.FAKE_CLAUDE_LIMIT) setTimeout(() => process.stdout.write(`\x1b[33m${process.env.FAKE_CLAUDE_LIMIT}\x1b[0m\r\n`), 300);

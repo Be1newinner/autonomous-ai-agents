@@ -98,6 +98,7 @@ const projectPatchSchema = z.object({
       requireAcceptance: z.boolean().optional(),
       reviewBeforeMerge: z.boolean().optional(),
       questionsViaPm: z.boolean().optional(),
+      rhythm: z.boolean().optional(),
     })
     .optional(),
   /** Also switch every existing agent to `settings.defaultPermissionMode`. */
@@ -157,7 +158,9 @@ export function apiRouter(db: CrewDb, agents: AgentManager, messaging: Messaging
     if (p.jira && !a.isLead && p.settings.autoPickTasks) {
       const current = a.taskKey && a.taskKey.startsWith(p.jira.projectKey + '-') ? db.listTasks(p.id).find((t) => t.key === a.taskKey) : null;
       const currentOpen = current && current.statusCategory !== 'done' && !/review|qa|test/i.test(current.status);
-      if (!currentOpen) {
+      // Rhythm mode: a developer whose task is in review waits for the next round instead of picking more work.
+      const waitingForRound = p.settings.rhythm && current && /review|qa|test/i.test(current.status);
+      if (!currentOpen && !waitingForRound) {
         try {
           const next = await jiraOps.nextTask(a);
           if (next) {

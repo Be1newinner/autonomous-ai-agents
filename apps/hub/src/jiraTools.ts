@@ -5,16 +5,34 @@
 import { existsSync } from 'node:fs';
 import { z } from 'zod';
 import type { CrewDb } from '@crew/db';
-import { branchFor } from '@crew/git-worktrees';
+import { branchFor, git } from '@crew/git-worktrees';
 import { issueBrief, issueLine, issueText, type JiraIssueSummary } from '@crew/jira';
 import type { Agent } from '@crew/shared/types';
 import { HttpError, type AgentManager } from './agents.ts';
 import type { JiraService } from './jira.ts';
 import { SYSTEM, type Messaging } from './messaging.ts';
+import type { Rhythm } from './rhythm.ts';
 import { verifyWork } from './verify.ts';
 import { criteriaText, descriptionHasCriteria, normalizeCriteria, normalizeScope, scopeOverlaps, specText } from './taskSpec.ts';
 
 type Tool = (a: Agent, body: unknown) => Promise<string>;
+
+/** Shortest handover note accepted: enough for one line per criterion, not a one-word "done". */
+export const MIN_HANDOVER_CHARS = 40;
+const MAX_STAT_LINES = 25;
+
+/**
+ * What the Project Manager needs to judge a handed-over task without opening the whole diff:
+ * the commits and the per-file size of the change against the PM's branch.
+ */
+export async function changeSummary(worktree: string, base: string | null): Promise<string> {
+  const commits = await git(worktree, ['log', '--format=%h %s', '-20', ...(base ? [`${base}..HEAD`] : [])]).catch(() => '');
+  const stat = base ? await git(worktree, ['diff', '--stat', `${base}...HEAD`]).catch(() => '') : '';
+  const statLines = stat.trim().split('\n').filter(Boolean);
+  const statText =
+    statLines.length > MAX_STAT_LINES ? [...statLines.slice(0, MAX_STAT_LINES - 1), `… ${statLines.length - MAX_STAT_LINES} more`, statLines.at(-1)!].join('\n') : statLines.join('\n');
+  return [commits.trim() ? `Commits:\n${commits.trim()}` : '', statText ? `Changed files${base ? ` (vs ${base})` : ''}:\n${statText}` : ''].filter(Boolean).join('\n\n');
+}
 
 const PRIORITY_RANK: Record<string, number> = { Highest: 0, Blocker: 0, Critical: 0, High: 1, Medium: 2, Low: 3, Lowest: 4, Trivial: 4 };
 const rank = (i: JiraIssueSummary) => PRIORITY_RANK[i.priority ?? ''] ?? 2;
@@ -33,7 +51,7 @@ export interface JiraOps {
   tools: Record<string, Tool>;
 }
 
-export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, messaging: Messaging): JiraOps {
+export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, messaging: Messaging, rhythm?: Rhythm): JiraOps {
   const projectOf = (a: Agent) => {
     const p = db.getProject(a.projectId)!;
     if (!p.jira) throw new HttpError(400, 'Jira is not connected for this project.');
@@ -113,10 +131,12 @@ export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, mes
       `[crew] You're now working on ${key} in its own worktree (branch ${branch}). Here is the ticket:\n\n` +
       issueText(fresh) +
       (specText(db.getTaskMeta(a.projectId, key)) ? `\n\n${specText(db.getTaskMeta(a.projectId, key))}` : '') +
-      `\n\nPlan the work, implement it with tests, and commit on ${branch}. ` +
+      `\n\nBefore you write code: if a criterion is ambiguous, contradicts the code, or looks out of scope, ask the Project Manager once ` +
+      `(one message, all your questions, each with your proposed answer) and continue with the parts that don't depend on it. Don't guess on what "done" means. ` +
+      `Then implement it with tests and commit on ${branch}. ` +
       `Use jira_comment for short progress notes. When it's done, check each acceptance criterion, then move the issue to "In Review" with jira_transition ` +
-      `(Crew runs the project's checks first and sends failures back to you); ` +
-      `Crew then tells the Project Manager and gives you your next task.`;
+      `and a handover note (per criterion: how it's met; then anything not done, assumptions, risks). Crew runs the project's checks first and sends failures back to you, ` +
+      `then gives your note to the Project Manager and gives you your next task.`;
     agents.scheduleSwitch(a.id, prompt);
     db.audit(a.handle, 'jira.start', key);
     return { status, branch };
@@ -140,7 +160,7 @@ export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, mes
     },
 
     jira_transition: async (a, body) => {
-      const b = z.object({ key: z.string(), to: z.string().min(1) }).parse(body);
+      const b = z.object({ key: z.string(), to: z.string().min(1), handover: z.string().max(6000).optional() }).parse(body);
       const key = keyOf(a, b.key);
       await requireOwn(a, key);
       const client = jira.clientFor(a);
@@ -150,6 +170,16 @@ export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, mes
       }
       // Quality gate: unfinished or failing work doesn't go to review.
       const handingOver = !a.isLead && key === db.getAgent(a.id)?.taskKey && (t.toCategory === 'done' || /review|qa|test/i.test(t.to));
+      const handover = b.handover?.trim() ?? '';
+      if (handingOver && handover.length < MIN_HANDOVER_CHARS) {
+        // Checked before the (slow) project checks, so a missing note costs one quick retry.
+        throw new HttpError(
+          400,
+          `${key} was not moved to "${t.to}". Add a handover note: call jira_transition again with handover: "...". ` +
+            `For each acceptance criterion, one line on how it's met (file or test that shows it), then anything not done, ` +
+            `assumptions you made, and risks. The Project Manager and the pre-merge reviewer read it instead of re-reading all your code.`,
+        );
+      }
       if (handingOver) {
         const wt = agents.view(a).worktreePath;
         if (wt && existsSync(wt)) {
@@ -169,13 +199,36 @@ export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, mes
       // A developer handing its current task over for review: tell the PM, then move on.
       const finished = !a.isLead && key === db.getAgent(a.id)?.taskKey && (t.toCategory === 'done' || /review|qa|test/i.test(t.to));
       if (finished) {
+        if (handover) db.setTaskMeta(a.projectId, key, { handover });
+        const l = lead(a.projectId);
+        const wt = agents.view(a).worktreePath;
+        const changes = wt && existsSync(wt) ? await changeSummary(wt, (l && agents.view(l).branch) || null) : '';
+        const criteria = db.getTaskMeta(a.projectId, key).acceptance;
+        const inRhythm = Boolean(rhythm?.enabled(a.projectId));
         tellLead(
           a,
-          `@${a.handle} moved ${key} to "${t.to}". Please review it. If it's good, merge it into your own branch with merge_task (agent "${a.handle}", task_key "${key}"); ` +
-            `if not, send it back to them with what's missing.`,
+          [
+            `@${a.handle} moved ${key} to "${t.to}".`,
+            criteria.length ? `Acceptance criteria:\n${criteriaText(criteria)}` : '',
+            handover ? `Their handover note:\n${handover}` : '',
+            changes,
+            inRhythm ? await rhythm!.progressLine(a.projectId) : '',
+            `Next: if the note covers every criterion and the change looks the right size, call merge_task (agent "${a.handle}", task_key "${key}"). ` +
+              (db.getProject(a.projectId)!.settings.reviewBeforeMerge
+                ? `It has a cheap model check the diff against the criteria and the note, so you don't need to read the whole diff yourself: open only files the note or the review leaves in doubt. `
+                : `Open only the files the note leaves in doubt rather than the whole diff. `) +
+              `If something is missing, send it back to @${a.handle} saying exactly which criterion.`,
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
         );
         const p = db.getProject(a.projectId)!;
-        if (p.settings.autoPickTasks) {
+        if (inRhythm) {
+          // Rhythm mode: no next task until every developer has finished this round.
+          reply +=
+            ' Rhythm mode: the team works in rounds. Don\'t start anything else: end your turn now and wait. ' +
+            'If the Project Manager sends it back, fix it on the same branch; otherwise your next task comes when the next round starts.';
+        } else if (p.settings.autoPickTasks) {
           const next = await nextTask(a, key).catch(() => null);
           if (next) {
             const s = await startTask(db.getAgent(a.id)!, next.key);

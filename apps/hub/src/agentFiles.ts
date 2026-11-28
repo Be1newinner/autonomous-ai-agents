@@ -112,6 +112,7 @@ export function writeAgentFiles(
       ? `## Root branch\nThis project has a root branch, \`${project.settings.rootBranch}\`. Every agent's worktree, yours included, was created from it. Branch only from it, and don't base work on any other branch.\n`
       : '',
     notes: agent.personaNotes ? `## Notes from the human\n${agent.personaNotes}\n` : '',
+    rhythm: project.settings.rhythm ? (agent.isLead ? RHYTHM_LEAD : RHYTHM_DEV) : '',
   });
   writeFileSync(join(dir, 'system-prompt.md'), systemPrompt);
 
@@ -128,6 +129,14 @@ export function modeOptIn(mode: Agent['permissionMode']): Record<string, boolean
   if (mode === 'bypassPermissions') return { skipDangerousModePermissionPrompt: true };
   return {};
 }
+
+const RHYTHM_DEV = `## Rhythm mode
+The team works in rounds: one task per developer per round. When you've handed yours over, don't pick up anything else: end your turn and wait. If the Project Manager sends it back, fix it on the same branch. Your next task arrives when every developer has finished and the next round starts.
+`;
+
+const RHYTHM_LEAD = `## Rhythm mode
+The developers work in rounds. At the start of a round, give every free developer one task (sized so they finish at roughly the same time). Developers who finish early wait; you don't: review and merge each task as it arrives, and send back what isn't done. When every developer's task is merged, Crew restarts you in a fresh session with a short brief to save tokens, and you assign the next round. So keep the plan where the next session can read it (Jira issues, or a short status message to the human), not only in this conversation. If a task can't be finished this round, call \`end_round\` to close the round anyway; without Jira, always end rounds with \`end_round\` once everything is merged.
+`;
 
 const PM_ANSWERS = `
 - **You answer the developers' questions; they don't ask the human.** Their questions and decisions (\`request_review\`, \`notify_human\`, questions at their prompt) come to you as \`ask\` messages. Answer quickly with \`reply\`: decide yourself from the task, the code and what the human told you. Only when it truly needs the human (product direction, credentials, risky or irreversible changes) raise it with your own \`request_review\`, then \`reply\` to the developer with the decision.
@@ -189,7 +198,7 @@ Tools: \`jira_backlog\`, \`jira_assign\`, \`jira_create\`, \`jira_get\`, \`jira_
 You don't have a Jira account connected, so you can't take Jira issues. Ask the human to connect one in your agent settings.
 `;
   }
-  const auto = project.settings.autoPickTasks;
+  const auto = project.settings.autoPickTasks && !project.settings.rhythm;
   return `## Jira (project ${key}, you are ${agent.jira.displayName})
 You work only on Jira issues assigned to your account. Tools: \`jira_next_task\`, \`jira_my_tasks\`, \`jira_start\`, \`jira_get\`, \`jira_comment\`, \`jira_transition\`.
 - One issue at a time. Each issue gets its own worktree and branch; Crew restarts you there with the full ticket when you start it.
