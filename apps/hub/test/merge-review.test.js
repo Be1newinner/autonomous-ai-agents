@@ -69,9 +69,10 @@ test('verdict parsing and prompt', () => {
   assert.match(p, /1\. adds items/);
   assert.match(p, /truncated/);
   assert.match(p, /VERDICT: PASS or VERDICT: FAIL/);
-  assert.doesNotMatch(p, /handover note \(/);
-  const withNote = reviewPrompt({ project: 'Shop', taskKey: 'SHOP-1', summary: 'Cart', criteria: ['adds items'], handover: 'adds items: cart.ts addItem()', stat: 's', diff: 'd', truncated: false });
-  assert.match(withNote, /handover note \(their claims; verify them against the diff[^\n]*\nadds items: cart\.ts addItem\(\)/);
+  assert.doesNotMatch(p, /completion report\. Treat/);
+  const withReport = reviewPrompt({ project: 'Shop', taskKey: 'SHOP-1', summary: 'Cart', criteria: ['adds items'], report: '1. [met] adds items — cart.ts addItem()', stat: 's', diff: 'd', truncated: false });
+  assert.match(withReport, /completion report\. Treat every claim as unverified[^\n]*\n1\. \[met\] adds items — cart\.ts addItem\(\)/);
+  assert.match(withReport, /if the completion report claims something the diff doesn't show/);
 });
 
 test('merge_task is blocked by a failing review and can be overridden', async () => {
@@ -124,14 +125,4 @@ test('with the review switched off, merge goes straight through', async () => {
   assert.match(r.body.text, /^Merged SHOP-2/);
   await api('POST', `/projects/${p.id}/stop-all`);
   delete process.env.FAKE_REVIEW_VERDICT;
-});
-
-test('a handover note is stored next to the criteria without replacing them', async () => {
-  const p = (await api('GET', '/projects')).body[0] ?? (await api('POST', '/projects', { repoPath: repo })).body;
-  hub.db.setTaskMeta(p.id, 'SHOP-9', { acceptance: ['a'], scope: ['src'] });
-  hub.db.setTaskMeta(p.id, 'SHOP-9', { handover: 'a: done in src/a.ts' });
-  assert.deepEqual(hub.db.getTaskMeta(p.id, 'SHOP-9'), { acceptance: ['a'], scope: ['src'], handover: 'a: done in src/a.ts' });
-  hub.db.setTaskMeta(p.id, 'SHOP-9', { acceptance: ['a', 'b'] });
-  assert.equal(hub.db.getTaskMeta(p.id, 'SHOP-9').handover, 'a: done in src/a.ts');
-  assert.equal(hub.db.getTaskMeta(p.id, 'SHOP-10').handover, undefined);
 });

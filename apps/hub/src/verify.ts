@@ -13,14 +13,23 @@ export interface VerifyResult {
   report: string;
 }
 
-/** Tracked files with uncommitted changes (untracked files like a copied .env.local don't count). */
-export async function uncommittedFiles(cwd: string): Promise<string[]> {
-  const out = await git(cwd, ['status', '--porcelain', '--untracked-files=no']);
-  return out
-    .split('\n')
-    // `git()` trims the output, which can eat the first line's leading space, so don't rely on fixed columns.
-    .map((l) => l.replace(/^\s*\S+\s+/, '').trim())
-    .filter(Boolean);
+/**
+ * Files with uncommitted changes. Tracked files always count. Untracked files don't, unless `untrackedCounts`
+ * says so for that path: a brand-new source file that was never committed would otherwise pass the checks and
+ * then be missing from the merge, while files a setup command or Crew itself created (.env.local…) must not block.
+ * Ignored files never count.
+ */
+export async function uncommittedFiles(cwd: string, untrackedCounts?: (path: string) => boolean): Promise<string[]> {
+  const out = await git(cwd, ['status', '--porcelain', untrackedCounts ? '--untracked-files=all' : '--untracked-files=no']);
+  return (
+    out
+      .split('\n')
+      .filter(Boolean)
+      // `git()` trims the output, which can eat the first line's leading space, so don't rely on fixed columns.
+      .map((l) => ({ untracked: /^\s*\?\?/.test(l), file: l.replace(/^\s*\S+\s+/, '').trim() }))
+      .filter((e) => e.file && (!e.untracked || (untrackedCounts?.(e.file) ?? false)))
+      .map((e) => e.file)
+  );
 }
 
 function runCommand(cmd: string, cwd: string, timeoutMs: number): Promise<{ code: number | null; output: string; timedOut: boolean }> {
@@ -49,8 +58,13 @@ function runCommand(cmd: string, cwd: string, timeoutMs: number): Promise<{ code
   });
 }
 
-export async function verifyWork(cwd: string, commands: string[], timeoutMs = CHECK_TIMEOUT_MS): Promise<VerifyResult> {
-  const dirty = await uncommittedFiles(cwd).catch(() => []);
+export async function verifyWork(
+  cwd: string,
+  commands: string[],
+  timeoutMs = CHECK_TIMEOUT_MS,
+  opts: { untrackedCounts?: (path: string) => boolean } = {},
+): Promise<VerifyResult> {
+  const dirty = await uncommittedFiles(cwd, opts.untrackedCounts).catch(() => []);
   if (dirty.length) {
     return {
       ok: false,

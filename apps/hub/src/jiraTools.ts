@@ -12,13 +12,12 @@ import { HttpError, type AgentManager } from './agents.ts';
 import type { JiraService } from './jira.ts';
 import { SYSTEM, type Messaging } from './messaging.ts';
 import type { Rhythm } from './rhythm.ts';
-import { verifyWork } from './verify.ts';
+import { requireApprovedPlan } from './plans.ts';
+import { formatReport, gateTask, recordBounce, reportProblems } from './quality.ts';
 import { criteriaText, descriptionHasCriteria, normalizeCriteria, normalizeScope, scopeOverlaps, specText } from './taskSpec.ts';
 
 type Tool = (a: Agent, body: unknown) => Promise<string>;
 
-/** Shortest handover note accepted: enough for one line per criterion, not a one-word "done". */
-export const MIN_HANDOVER_CHARS = 40;
 const MAX_STAT_LINES = 25;
 
 /**
@@ -135,8 +134,8 @@ export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, mes
       `(one message, all your questions, each with your proposed answer) and continue with the parts that don't depend on it. Don't guess on what "done" means. ` +
       `Then implement it with tests and commit on ${branch}. ` +
       `Use jira_comment for short progress notes. When it's done, check each acceptance criterion, then move the issue to "In Review" with jira_transition ` +
-      `and a handover note (per criterion: how it's met; then anything not done, assumptions, risks). Crew runs the project's checks first and sends failures back to you, ` +
-      `then gives your note to the Project Manager and gives you your next task.`;
+      `and a completion report (summary; how you verified it; per criterion: met or not, and the file, test or command that shows it). ` +
+      `Crew runs the project's checks first and sends failures back to you, then gives your report to the Project Manager.`;
     agents.scheduleSwitch(a.id, prompt);
     db.audit(a.handle, 'jira.start', key);
     return { status, branch };
@@ -160,7 +159,12 @@ export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, mes
     },
 
     jira_transition: async (a, body) => {
-      const b = z.object({ key: z.string(), to: z.string().min(1), handover: z.string().max(6000).optional() }).parse(body);
+      const reportSchema = z.object({
+        summary: z.string().max(4000),
+        verification: z.string().max(4000),
+        criteria: z.array(z.object({ criterion: z.string().max(600), met: z.boolean(), evidence: z.string().max(1500) })).max(40).default([]),
+      });
+      const b = z.object({ key: z.string(), to: z.string().min(1), report: reportSchema.optional() }).parse(body);
       const key = keyOf(a, b.key);
       await requireOwn(a, key);
       const client = jira.clientFor(a);
@@ -170,27 +174,38 @@ export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, mes
       }
       // Quality gate: unfinished or failing work doesn't go to review.
       const handingOver = !a.isLead && key === db.getAgent(a.id)?.taskKey && (t.toCategory === 'done' || /review|qa|test/i.test(t.to));
-      const handover = b.handover?.trim() ?? '';
-      if (handingOver && handover.length < MIN_HANDOVER_CHARS) {
-        // Checked before the (slow) project checks, so a missing note costs one quick retry.
-        throw new HttpError(
-          400,
-          `${key} was not moved to "${t.to}". Add a handover note: call jira_transition again with handover: "...". ` +
-            `For each acceptance criterion, one line on how it's met (file or test that shows it), then anything not done, ` +
-            `assumptions you made, and risks. The Project Manager and the pre-merge reviewer read it instead of re-reading all your code.`,
-        );
-      }
+      let warnings: string[] = [];
       if (handingOver) {
+        const project = db.getProject(a.projectId)!;
+        const meta = db.getTaskMeta(a.projectId, key);
+        const refuse = (reason: string): never => {
+          const extra = recordBounce(db, messaging, { projectId: a.projectId, taskKey: key, handle: a.handle, kind: 'gate', reason });
+          throw new HttpError(422, `${key} was not moved to "${t.to}". ${reason}${extra}`);
+        };
+        if (project.settings.requireReport) {
+          const problems = reportProblems(b.report, meta.acceptance);
+          if (problems.length) {
+            refuse(
+              `Attach a completion report: call jira_transition again with report: { summary, verification, criteria: [{ criterion, met, evidence }] }, one entry per acceptance criterion.\n- ` +
+                problems.join('\n- '),
+            );
+          }
+          db.setTaskReport(a.projectId, key, b.report!);
+        }
         const wt = agents.view(a).worktreePath;
         if (wt && existsSync(wt)) {
-          const check = await verifyWork(wt, db.getProject(a.projectId)!.settings.verifyCommands);
-          if (!check.ok) {
-            db.audit(a.handle, 'task.verify-failed', key);
-            throw new HttpError(422, `${key} was not moved to "${t.to}". ${check.report}`);
-          }
+          const check = await gateTask(wt, {
+            base: await agents.startBranchFor(a).catch(() => null),
+            settings: project.settings,
+            scope: meta.scope,
+            criteria: meta.acceptance,
+          });
+          if (!check.ok) refuse(check.report);
+          warnings = check.warnings;
         }
       }
       await client.transition(key, t.id);
+      db.audit(a.handle, 'jira.transition', key, { task: key, to: t.to, handover: handingOver, warnings: warnings.length || undefined });
       db.patchTask(a.projectId, key, { status: t.to, statusCategory: t.toCategory });
       jira.publishTasks(a.projectId);
       refresh(a.projectId);
@@ -199,7 +214,7 @@ export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, mes
       // A developer handing its current task over for review: tell the PM, then move on.
       const finished = !a.isLead && key === db.getAgent(a.id)?.taskKey && (t.toCategory === 'done' || /review|qa|test/i.test(t.to));
       if (finished) {
-        if (handover) db.setTaskMeta(a.projectId, key, { handover });
+        const rep = db.getTaskState(a.projectId, key).report;
         const l = lead(a.projectId);
         const wt = agents.view(a).worktreePath;
         const changes = wt && existsSync(wt) ? await changeSummary(wt, (l && agents.view(l).branch) || null) : '';
@@ -210,18 +225,20 @@ export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, mes
           [
             `@${a.handle} moved ${key} to "${t.to}".`,
             criteria.length ? `Acceptance criteria:\n${criteriaText(criteria)}` : '',
-            handover ? `Their handover note:\n${handover}` : '',
+            rep ? `Their completion report:\n${formatReport(rep)}` : '',
+            warnings.length ? `Crew's checks passed, with warnings:\n- ${warnings.join('\n- ')}` : '',
             changes,
             inRhythm ? await rhythm!.progressLine(a.projectId) : '',
-            `Next: if the note covers every criterion and the change looks the right size, call merge_task (agent "${a.handle}", task_key "${key}"). ` +
+            `Next: if the report covers every criterion and the change looks the right size, call merge_task (agent "${a.handle}", task_key "${key}"). ` +
               (db.getProject(a.projectId)!.settings.reviewBeforeMerge
-                ? `It has a cheap model check the diff against the criteria and the note, so you don't need to read the whole diff yourself: open only files the note or the review leaves in doubt. `
-                : `Open only the files the note leaves in doubt rather than the whole diff. `) +
+                ? `It has a cheap model check the diff against the criteria and the report, so you don't need to read the whole diff yourself: open only files the report or the review leaves in doubt. `
+                : `Open only the files the report leaves in doubt rather than the whole diff. `) +
               `If something is missing, send it back to @${a.handle} saying exactly which criterion.`,
           ]
             .filter(Boolean)
             .join('\n\n'),
         );
+        if (warnings.length) reply += ` Warnings (not blocking): ${warnings.join(' ')}`;
         const p = db.getProject(a.projectId)!;
         if (inRhythm) {
           // Rhythm mode: no next task until every developer has finished this round.
@@ -293,6 +310,7 @@ export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, mes
 
     jira_assign: async (a, body) => {
       if (!a.isLead) throw new HttpError(403, 'Only the Project Manager can assign issues.');
+      requireApprovedPlan(db, a.projectId);
       const b = z
         .object({
           key: z.string(),
@@ -382,6 +400,7 @@ export function jiraOps(db: CrewDb, agents: AgentManager, jira: JiraService, mes
 
     jira_create: async (a, body) => {
       if (!a.isLead) throw new HttpError(403, 'Only the Project Manager can create issues.');
+      requireApprovedPlan(db, a.projectId);
       const b = z
         .object({
           summary: z.string().min(3).max(250),

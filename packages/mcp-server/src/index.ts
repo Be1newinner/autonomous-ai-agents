@@ -187,13 +187,16 @@ if (manifest?.jira) {
       inputSchema: {
         key,
         to: z.string().describe('Target status name, e.g. "In Review"'),
-        handover: z
-          .string()
-          .max(6000)
+        report: z
+          .object({
+            summary: z.string().describe('What changed and why, in a few sentences'),
+            verification: z.string().describe('How you verified it: commands run and what you checked'),
+            criteria: z
+              .array(z.object({ criterion: z.string(), met: z.boolean(), evidence: z.string().describe('File, test or command that shows it') }))
+              .describe('One entry per acceptance criterion'),
+          })
           .optional()
-          .describe(
-            'Required when you hand your current task over for review. For each acceptance criterion, one line on how it is met (file or test that shows it); then anything not done, assumptions and risks. Terse.',
-          ),
+          .describe('Completion report. Required when moving your current task to review.'),
       },
     },
     async (args) => run('jira_transition', args, 30_000),
@@ -281,10 +284,34 @@ if (manifest?.isLead) server.registerTool(
 
 if (manifest?.isLead) {
   server.registerTool(
+    'propose_plan',
+    {
+      description:
+        'Put your task split in front of the human for approval BEFORE assigning or creating tasks (required when the project has plan approval on; jira_assign and jira_create refuse until it is approved). ' +
+        'Each task needs a title, who should do it, acceptance criteria and the files it touches. Approval arrives as a message.',
+      inputSchema: {
+        goal: z.string().describe('What the human asked for, in one or two sentences'),
+        tasks: z
+          .array(
+            z.object({
+              title: z.string(),
+              summary: z.string().optional(),
+              assignee: z.string().optional().describe('Developer handle without @'),
+              acceptance: z.array(z.string()).optional().describe('Checkable done-criteria; write `run: <command>` for ones Crew can execute'),
+              scope: z.array(z.string()).optional().describe('Repo paths the task touches'),
+            }),
+          )
+          .describe('The proposed tasks'),
+      },
+    },
+    async (args) => run('propose_plan', args),
+  );
+  server.registerTool(
     'merge_task',
     {
       description:
         "Merge a developer's finished task branch into YOUR OWN branch. A cheap model first checks the diff against the acceptance criteria and blocks the merge on a clear FAIL. " +
+        'Afterwards the project checks run on the merged branch; if they fail the merge is rolled back. ' +
         'Needs your worktree clean. On conflicts nothing changes and the files are listed.',
       inputSchema: {
         agent: z.string().describe('Developer handle without @'),
@@ -292,7 +319,7 @@ if (manifest?.isLead) {
         skip_review: z.boolean().optional().describe('Merge even though the pre-merge review failed (only if you disagree with it)'),
       },
     },
-    async (args) => run('merge_task', args, 60_000),
+    async (args) => run('merge_task', args, 12 * 60_000),
   );
   server.registerTool(
     'end_round',

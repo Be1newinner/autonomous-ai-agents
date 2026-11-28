@@ -2,6 +2,7 @@
 import { useMemo, useState } from 'react';
 import type { AgentView, Task, TaskStatusCategory } from '@crew/shared/types';
 import type { TasksState } from '@/lib/useProject';
+import { TaskTimeline } from './TaskTimeline';
 
 const CATEGORY_ORDER: Record<TaskStatusCategory, number> = { new: 0, indeterminate: 1, done: 2 };
 const STATUS_CLS: Record<TaskStatusCategory, string> = {
@@ -11,7 +12,8 @@ const STATUS_CLS: Record<TaskStatusCategory, string> = {
 };
 
 /** Jira issues as a list, with filters at the bottom: by status (To do, In review, Done…) and by developer. */
-export function JiraTasks({ agents, tasks, jiraConnected }: { agents: AgentView[]; tasks: TasksState; jiraConnected: boolean }) {
+export function JiraTasks({ projectId, agents, tasks, jiraConnected }: { projectId: string; agents: AgentView[]; tasks: TasksState; jiraConnected: boolean }) {
+  const [timelineFor, setTimelineFor] = useState<string | null>(null);
   const [status, setStatus] = useState<string>('all');
   const [who, setWho] = useState<string>('all'); // 'all' | 'none' | agent id
 
@@ -66,8 +68,8 @@ export function JiraTasks({ agents, tasks, jiraConnected }: { agents: AgentView[
           const active = holders.find((h) => h.status !== 'stopped');
           const outline = active ?? holders[0];
           return (
+            <div key={t.key}>
             <a
-              key={t.key}
               href={t.url}
               target="_blank"
               rel="noreferrer"
@@ -85,10 +87,25 @@ export function JiraTasks({ agents, tasks, jiraConnected }: { agents: AgentView[
                 <span className={`ml-auto shrink-0 rounded px-1 text-[10px] ${STATUS_CLS[t.statusCategory]}`}>{t.status}</span>
               </div>
               <p className="mt-1 text-sm">{t.summary}</p>
-              <div className="mt-1 text-[10px]" style={{ color: a?.color ?? '#8b93a7' }}>
-                {a ? `@${a.handle}` : (t.assigneeName ?? 'Unassigned')}
+              <div className="mt-1 flex items-center text-[10px]" style={{ color: a?.color ?? '#8b93a7' }}>
+                <span>{a ? `@${a.handle}` : (t.assigneeName ?? 'Unassigned')}</span>
+                <button
+                  className="ml-auto rounded border border-line px-1.5 text-muted hover:text-fg"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setTimelineFor(timelineFor === t.key ? null : t.key);
+                  }}
+                >
+                  {timelineFor === t.key ? 'Hide timeline' : 'Timeline'}
+                </button>
               </div>
             </a>
+            {timelineFor === t.key && (
+              <div className="mt-1">
+                <TaskTimeline projectId={projectId} taskKey={t.key} />
+              </div>
+            )}
+            </div>
           );
         })}
       </div>

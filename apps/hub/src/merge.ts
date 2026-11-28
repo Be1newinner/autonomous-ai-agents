@@ -10,6 +10,8 @@ import type { HubConfig } from './config.ts';
 import { reviewTask } from './taskReview.ts';
 import { git } from '@crew/git-worktrees';
 import type { Rhythm } from './rhythm.ts';
+import { criterionCommands, formatReport, recordBounce } from './quality.ts';
+import { verifyWork } from './verify.ts';
 
 export function mergeTools(db: CrewDb, agents: AgentManager, messaging: Messaging, cfg: HubConfig, rhythm?: Rhythm) {
   /** Review verdicts by branch head, so retrying a merge doesn't pay for the same review twice. */
@@ -49,21 +51,23 @@ export function mergeTools(db: CrewDb, agents: AgentManager, messaging: Messagin
             taskKey: b.task_key,
             summary: task?.summary ?? b.task_key,
             criteria: meta.acceptance,
-            handover: meta.handover,
             branch,
+            report: db.getTaskState(project.id, b.task_key).report ? formatReport(db.getTaskState(project.id, b.task_key).report!) : undefined,
           });
           reviewed.set(cacheKey, r);
           db.audit(a.handle, 'task.review', dev.id, { task: b.task_key, verdict: r.verdict });
         }
         if (r.verdict === 'fail') {
+          const extra = recordBounce(db, messaging, { projectId: project.id, taskKey: b.task_key, handle: dev.handle, kind: 'review', reason: r.text.split('\n').slice(0, 3).join(' ') });
           return (
             `Not merged: the pre-merge review found problems with ${b.task_key} (${branch}).\n\n${r.text}\n\n` +
-            `Send it back to @${dev.handle} with these points. If you disagree with the review, call merge_task again with skip_review: true.`
+            `Send it back to @${dev.handle} with these points. If you disagree with the review, call merge_task again with skip_review: true.${extra}`
           );
         }
         reviewNote = r.verdict === 'pass' ? `Pre-merge review: passed.\n` : `Pre-merge review: inconclusive (${r.text.split('\n')[0]!.slice(0, 160)}), merged anyway.\n`;
       }
 
+      const before = await git(view.worktreePath, ['rev-parse', 'HEAD']);
       const result = await mergeBranchInto(view.worktreePath, branch, `Merge ${b.task_key} (@${dev.handle}) into ${mine}`);
       db.audit(a.handle, 'task.merge', dev.id, { task: b.task_key, branch, into: mine, status: result.status });
 
@@ -84,6 +88,29 @@ export function mergeTools(db: CrewDb, agents: AgentManager, messaging: Messagin
           `Ask @${dev.handle} to merge ${mine} into ${branch}, resolve the conflicts and commit, then call merge_task again.`
         );
       }
+
+      // The merged branch must still build and pass: two good tasks can break each other. If not, undo the merge.
+      const commands = [...project.settings.verifyCommands, ...criterionCommands(db.getTaskMeta(project.id, b.task_key).acceptance)];
+      if (project.settings.postMergeChecks && commands.length) {
+        const check = await verifyWork(view.worktreePath, commands);
+        if (!check.ok) {
+          await git(view.worktreePath, ['reset', '--hard', before]);
+          db.audit(a.handle, 'task.merge-reverted', dev.id, { task: b.task_key, branch, into: mine, reason: check.report.slice(0, 300) });
+          const extra = recordBounce(db, messaging, { projectId: project.id, taskKey: b.task_key, handle: dev.handle, kind: 'gate', reason: `after merging into ${mine}: ${check.report.slice(0, 300)}` });
+          messaging.send({
+            projectId: a.projectId,
+            from: SYSTEM,
+            to: dev.handle,
+            kind: 'system',
+            body: `[crew] ${b.task_key} passed on its own but broke the checks once merged into ${mine}, so the merge was undone. Merge ${mine} into ${branch}, fix the failure, commit, and move it to review again.\n${check.report}`,
+          });
+          return (
+            `Merge rolled back: ${b.task_key} (${branch}) merged cleanly into ${mine}, but the project checks failed on the result, so ${mine} was reset to ${before.slice(0, 7)}.\n` +
+            `${check.report}\n@${dev.handle} was told to merge ${mine} into ${branch}, fix it and resubmit.${extra}`
+          );
+        }
+      }
+      db.resetTaskAttempts(project.id, b.task_key);
       messaging.send({
         projectId: a.projectId,
         from: SYSTEM,
@@ -94,7 +121,7 @@ export function mergeTools(db: CrewDb, agents: AgentManager, messaging: Messagin
           (rhythm?.enabled(a.projectId) ? ' Wait for the next round: end your turn; the Project Manager assigns your next task.' : ''),
       });
       rhythm?.recordMerge(a.projectId, dev.handle, b.task_key);
-      return `${reviewNote}Merged ${b.task_key} (${branch}) into ${mine} at ${result.head}:\n${result.commits.map((c) => '  ' + c).join('\n')}`;
+      return `${reviewNote}${project.settings.postMergeChecks && commands.length ? 'Checks passed on the merged branch.\n' : ''}Merged ${b.task_key} (${branch}) into ${mine} at ${result.head}:\n${result.commits.map((c) => '  ' + c).join('\n')}`;
     },
   };
 }

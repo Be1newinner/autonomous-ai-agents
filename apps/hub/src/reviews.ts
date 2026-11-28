@@ -22,6 +22,7 @@ export interface ReviewRequest {
   details?: string;
   options: { label: string; description?: string; pros?: string[]; cons?: string[] }[];
   suggestion: string;
+  source?: 'tool' | 'plan';
 }
 
 export class ReviewService {
@@ -74,8 +75,9 @@ export class ReviewService {
       details: (req.details ?? '').trim(),
       options,
       suggestion: req.suggestion.trim(),
+      source: req.source ?? 'tool',
     });
-    this.db.audit(agent.handle, 'review.create', review.id, { seq: review.seq, title: review.title });
+    this.db.audit(agent.handle, 'review.create', review.id, { seq: review.seq, title: review.title, source: req.source ?? 'tool' });
     this.publish(review);
     return review;
   }

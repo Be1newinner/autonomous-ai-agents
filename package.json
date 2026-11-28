@@ -13,7 +13,7 @@
     "hub": "pnpm --filter @crew/hub dev",
     "web": "pnpm --filter @crew/web dev",
     "typecheck": "tsc -p tsconfig.json --noEmit && pnpm --filter @crew/web typecheck",
-    "test": "node --test \"packages/*/test/*.test.js\" \"apps/*/test/*.test.js\" \"packages/*/test/*.test.ts\" \"apps/*/test/*.test.ts\" \"scripts/test/*.test.js\"",
+    "test": "node --test \"packages/*/test/*.test.{ts,js}\" \"apps/hub/test/*.test.{ts,js}\"",
     "crew": "node apps/cli/src/crew.ts",
     "build:web": "pnpm --filter @crew/web build"
   },

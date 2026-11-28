@@ -25,7 +25,7 @@
 
 This covers M0–M3 and most of M4 in the [roadmap](#12-roadmap).
 
-**Not built yet:** per-agent browsers, budgets, PR creation and the Lead's approval modes (`manual`/`assisted`).
+**Not built yet:** per-agent browsers and PR creation.
 
 ## Accuracy and token controls
 
@@ -33,13 +33,25 @@ This covers M0–M3 and most of M4 in the [roadmap](#12-roadmap).
 - **Models:** with nothing chosen, main agents run on Sonnet and subagents on Haiku; pick Opus per agent when needed.
 - **Quality gate:** a developer can only move a task to review when its work is committed and the project's checks (Settings → *Checks before a task can go to review*, e.g. `pnpm typecheck`, `pnpm test`) pass. Failures go back to the developer.
 - **Acceptance criteria and scope:** `jira_assign` / `jira_create` require acceptance criteria (switchable) and take a file `scope`; Crew warns when two open tasks overlap.
-- **Handover note:** a developer moving its task to review must include a `handover` note (per acceptance criterion: how it's met; then what's left, assumptions, risks). The Project Manager gets it with the commits and changed files, so it doesn't have to ask for a summary or read the whole diff on its own (pricier) model. Developers are also told to ask the PM once about unclear criteria before coding, instead of guessing.
+- **Completion report:** a developer moving its task to review attaches a structured `report` (summary, how it was verified, and per acceptance criterion: met or not, with evidence). Crew rejects an incomplete one (switchable). The Project Manager gets it with the commits and changed files, so it doesn't have to ask for a summary or read the whole diff on its own (pricier) model. Developers are also told to ask the PM once about unclear criteria before coding, instead of guessing.
 - **Rhythm mode** (Settings → *Developers work in rhythm*, `team.rhythm` in `crew.json`, off by default): developers work in rounds, one task each. Whoever hands over first waits (no next task, even after a restart) while the Project Manager keeps reviewing and merging. With Jira, once every running developer's task is merged (or Done) and the PM is idle, Crew restarts the PM in a **fresh session** with a short brief: what was merged, who is free, the human's recent requests and the PM's last message. The new session assigns the next round. This keeps the PM's context small instead of growing with every review and merge. Without Jira, or to close a round early, the PM calls `end_round`.
-- **Pre-merge review:** `merge_task` first has a cheap model (Haiku, `CREW_REVIEW_MODEL`) check the diff against the criteria and the developer's handover note; a clear FAIL blocks the merge (`skip_review` overrides). Switchable.
+- **Pre-merge review:** `merge_task` first has a cheap model (Haiku, `CREW_REVIEW_MODEL`) check the diff against the criteria and the developer's completion report; a clear FAIL blocks the merge (`skip_review` overrides). Switchable.
 - **Project brief:** every agent gets a compact brief (stack, commands, layout). Put your own in `.crew/brief.md` to replace the generated one.
 - **Fewer wasted turns:** normal messages to one agent are batched into a single nudge (`CREW_NUDGE_BATCH_MS`, default 4000); only the Project Manager can `broadcast`; `jira_get` returns a brief view unless `full=true`.
 - **Handoff sessions:** a session whose context passes `CREW_RESUME_MAX_CONTEXT` (default 120000 tokens) isn't resumed: a fresh one starts with a compact handoff note.
 - **Usage:** token totals per agent and task at `GET /api/projects/:id/usage`.
+- **Completion report:** moving a task to review needs a `report` (summary, how it was verified, and per acceptance criterion: met + evidence). It is shown to the Project Manager, stored with the task, and handed to the pre-merge reviewer, which treats every claim as unverified. Switchable (Settings → *completion report*).
+- **Checkable criteria:** write an acceptance criterion as `run: <command>` and Crew executes it at hand-over and again after the merge.
+- **Scope and tests rules:** the hand-over gate compares the diff with the task's declared `scope` and checks that changed source code comes with a changed test. Each is `off`, `warn` (default) or `block`. New source files that were never committed count as uncommitted work.
+- **Post-merge checks:** after `merge_task` merges, the project's checks run on the Project Manager's branch; if they fail the merge is rolled back and the developer is told to merge the branch in, fix and resubmit. Two good tasks can't silently break each other.
+- **Review model escalation:** the pre-merge review uses the cheap model, the stronger one (`CREW_REVIEW_STRONG_MODEL`, default `sonnet`) for large diffs and diffs that touch shared contracts (shared types, migrations, schemas, manifests), and as a second opinion when the cheap one can't decide.
+- **Escalation:** a task that fails the gate, the review or the post-merge checks `maxAttempts` times (default 3) is escalated once to the human and the Project Manager instead of looping.
+- **Conflict watcher:** developers who edit the same files are told once, so they coordinate before merge time. Each developer is diffed against the branch it started from, and the Project Manager is left out.
+- **Token budgets:** optional budgets per task and per session (fresh tokens: input, output, cache writes). Past the budget the agent is paused at the end of its turn and the human and the Project Manager are told; it is asked again only at 2×, 3×…
+- **Plan approval:** with *approve plans* on, the Project Manager proposes its task split with `propose_plan`; it appears in Reviews as *plan for approval*, and `jira_assign` / `jira_create` stay locked until the latest plan is approved.
+- **Needs me:** one prioritised list (usage limits, escalations, budget pauses, plans, reviews, prompts) with a badge on the rail. Each Jira task has a **Timeline** of what happened to it (assigned, started, refused, handed over, reviewed, merged, rolled back, escalated).
+
+New `crew.json` keys under `quality`: `scopeMode`, `testsMode` (`off`/`warn`/`block`), `requireReport`, `postMergeChecks`, `maxAttempts`, `taskTokenBudget`, `agentTokenBudget`, `approvePlans`.
 
 ## Quick start
 

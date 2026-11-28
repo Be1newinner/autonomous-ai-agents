@@ -114,6 +114,14 @@ function GeneralCard({ project, onChanged }: { project: ProjectFull; onChanged: 
   const [reviewBeforeMerge, setReviewBeforeMerge] = useState(s.reviewBeforeMerge ?? true);
   const [questionsViaPm, setQuestionsViaPm] = useState(s.questionsViaPm ?? true);
   const [rhythm, setRhythm] = useState(s.rhythm ?? false);
+  const [scopeMode, setScopeMode] = useState<string>(s.scopeMode ?? 'warn');
+  const [testsMode, setTestsMode] = useState<string>(s.testsMode ?? 'warn');
+  const [requireReport, setRequireReport] = useState(s.requireReport ?? true);
+  const [postMergeChecks, setPostMergeChecks] = useState(s.postMergeChecks ?? true);
+  const [maxAttempts, setMaxAttempts] = useState(String(s.maxAttempts ?? 3));
+  const [taskTokenBudget, setTaskTokenBudget] = useState(String(s.taskTokenBudget ?? 0));
+  const [agentTokenBudget, setAgentTokenBudget] = useState(String(s.agentTokenBudget ?? 0));
+  const [approvePlans, setApprovePlans] = useState(s.approvePlans ?? false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [branches, setBranches] = useState<{ branches: string[]; suggested: string | null } | null>(null);
@@ -147,6 +155,14 @@ function GeneralCard({ project, onChanged }: { project: ProjectFull; onChanged: 
           reviewBeforeMerge,
           questionsViaPm,
           rhythm,
+          scopeMode,
+          testsMode,
+          requireReport,
+          postMergeChecks,
+          maxAttempts: Math.max(0, Math.floor(Number(maxAttempts) || 0)),
+          taskTokenBudget: Math.max(0, Math.floor(Number(taskTokenBudget) || 0)),
+          agentTokenBudget: Math.max(0, Math.floor(Number(agentTokenBudget) || 0)),
+          approvePlans,
         },
       });
       setSaved(true);
@@ -282,6 +298,44 @@ function GeneralCard({ project, onChanged }: { project: ProjectFull; onChanged: 
             </span>
           </span>
         </label>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={requireReport} onChange={(e) => setRequireReport(e.target.checked)} />
+          Developers attach a completion report (evidence per acceptance criterion) when moving a task to review
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={postMergeChecks} onChange={(e) => setPostMergeChecks(e.target.checked)} />
+          Re-run the checks after each merge, and undo the merge if they fail
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={approvePlans} onChange={(e) => setApprovePlans(e.target.checked)} />
+          The Project Manager must get your approval of its task split before assigning work
+        </label>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Files outside the task's scope" hint="What happens when a developer's diff leaves the declared scope.">
+            <select className={inputCls} value={scopeMode} onChange={(e) => setScopeMode(e.target.value)}>
+              <option value="off">Ignore</option>
+              <option value="warn">Warn</option>
+              <option value="block">Block hand-over</option>
+            </select>
+          </Field>
+          <Field label="Code changed without a test" hint="What happens when source files change but no test does.">
+            <select className={inputCls} value={testsMode} onChange={(e) => setTestsMode(e.target.value)}>
+              <option value="off">Ignore</option>
+              <option value="warn">Warn</option>
+              <option value="block">Block hand-over</option>
+            </select>
+          </Field>
+          <Field label="Escalate after N failed attempts" hint="Failed hand-overs or reviews on one task before the human is told. 0 = never.">
+            <input className={inputCls} type="number" min={0} value={maxAttempts} onChange={(e) => setMaxAttempts(e.target.value)} />
+          </Field>
+          <span />
+          <Field label="Token budget per task" hint="Fresh tokens (input, output, cache writes) one task may use across all agents before its agent is paused. 0 = no budget.">
+            <input className={inputCls} type="number" min={0} step={100000} value={taskTokenBudget} onChange={(e) => setTaskTokenBudget(e.target.value)} />
+          </Field>
+          <Field label="Token budget per session" hint="Fresh tokens one agent session may use before it is paused. 0 = no budget.">
+            <input className={inputCls} type="number" min={0} step={100000} value={agentTokenBudget} onChange={(e) => setAgentTokenBudget(e.target.value)} />
+          </Field>
+        </div>
         <ErrorText>{error}</ErrorText>
         <div className="flex items-center justify-end gap-2">
           {saved && <span className="text-xs text-emerald-300">Saved to crew.json</span>}

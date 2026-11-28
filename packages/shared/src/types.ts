@@ -63,7 +63,25 @@ export interface ProjectSettings {
    * and assigns the next round.
    */
   rhythm: boolean;
+  /** A developer's diff must stay inside the task's declared scope: off, warn (default) or block the hand-over. */
+  scopeMode: EnforceMode;
+  /** Changed source code must come with a changed test file: off, warn (default) or block. */
+  testsMode: EnforceMode;
+  /** A developer must attach a structured completion report (per-criterion evidence) when moving a task to review. */
+  requireReport: boolean;
+  /** After merge_task merges, run the checks on the merged branch; if they fail the merge is rolled back. */
+  postMergeChecks: boolean;
+  /** Gate or review failures on one task before it is escalated to the human (0 = never). */
+  maxAttempts: number;
+  /** Fresh tokens one task may use (across agents) before its agent is paused and the human is told (0 = no budget). */
+  taskTokenBudget: number;
+  /** Fresh tokens one agent session may use before it is paused and the human is told (0 = no budget). */
+  agentTokenBudget: number;
+  /** The Project Manager must propose its task split with propose_plan and wait for approval before assigning. */
+  approvePlans: boolean;
 }
+
+export type EnforceMode = 'off' | 'warn' | 'block';
 
 export interface Project {
   id: string;
@@ -212,8 +230,8 @@ export interface Review {
   details: string;
   options: ReviewOption[];
   suggestion: string;
-  /** `tool`: sent with request_review. `terminal`: Crew picked up a question the agent asked in its terminal. */
-  source: 'tool' | 'terminal';
+  /** `tool`: sent with request_review. `terminal`: Crew picked up a question the agent asked in its terminal. `plan`: the Project Manager's task split, proposed with propose_plan. */
+  source: 'tool' | 'terminal' | 'plan';
   status: ReviewStatus;
   answer: string | null;
   /** Detailed check by the Project Manager's AI. */

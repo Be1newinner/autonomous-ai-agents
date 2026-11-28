@@ -53,7 +53,7 @@ export function Reviews({
       <p className="mt-1 text-sm">{r.title}</p>
       <div className="mt-1 flex items-center gap-2 text-[10px] text-muted">
         {r.taskKey && <span className="font-mono">{r.taskKey}</span>}
-        {r.source === 'terminal' ? <span className="text-sky-300">asked in terminal</span> : <span>{r.options.length} options</span>}
+        {r.source === 'terminal' ? <span className="text-sky-300">asked in terminal</span> : r.source === 'plan' ? <span className="text-violet-300">plan for approval</span> : <span>{r.options.length} options</span>}
         {r.analysisStatus === 'done' && <span className="text-violet-300">✓ PM checked</span>}
         {r.analysisStatus === 'running' && <span className="animate-pulse text-violet-300">PM checking…</span>}
         <span className="ml-auto">{ago(r.createdAt)}</span>
