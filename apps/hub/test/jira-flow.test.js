@@ -106,13 +106,23 @@ test('developers need their own Jira account, then pick and finish tasks on thei
   const t1 = l1.env.CREW_SESSION_TOKEN;
   await internal(t1, '/hooks/SessionStart');
 
-  // Finishing: move to review -> PM is told, and the next issue is started.
-  const done1 = await internal(t1, '/mcp/jira_transition', { key: high, to: 'In Review' });
+  // Handing over without a note is refused (before the checks run) and nothing moves.
+  const noNote = await internal(t1, '/mcp/jira_transition', { key: high, to: 'In Review' });
+  assert.equal(noNote.status, 400, JSON.stringify(noNote.body));
+  assert.match(noNote.body.error, /handover note/);
+  assert.equal(fake.issues.get(high).status, 'In Progress');
+
+  // Finishing: move to review with a note -> PM gets the note, and the next issue is started.
+  const note = 'Paginate orders: GET /orders takes page+size (api/orders.ts), covered by orders.test.ts. Nothing left.';
+  const done1 = await internal(t1, '/mcp/jira_transition', { key: high, to: 'In Review', handover: note });
   assert.equal(done1.status, 200, JSON.stringify(done1.body));
+  assert.equal(hub.db.getTaskMeta(p.id, high).handover, note);
   assert.match(done1.body.text, new RegExp(`Your next task is ${low}`));
   assert.equal(fake.issues.get(low).status, 'In Progress');
   const pmInbox = () => hub.db.inbox(p.id, pm.handle, { unreadOnly: true }).map((m) => m.body).join('\n');
   assert.match(pmInbox(), new RegExp(`@orion moved ${high} to "In Review"`));
+  assert.match(pmInbox(), /Their handover note:\nPaginate orders: GET \/orders takes page\+size/);
+  assert.match(pmInbox(), /call merge_task \(agent "orion"/);
 
   // End of turn -> restarted in the next issue's worktree.
   await internal(t1, '/hooks/Stop');
@@ -125,7 +135,7 @@ test('developers need their own Jira account, then pick and finish tasks on thei
   await internal(t2, '/hooks/SessionStart');
 
   // Last one done -> PM hears the developer is free.
-  const done2 = await internal(t2, '/mcp/jira_transition', { key: low, to: 'In Review' });
+  const done2 = await internal(t2, '/mcp/jira_transition', { key: low, to: 'In Review', handover: 'Tidy logs: removed debug logging, no behaviour change. Nothing left.' });
   assert.match(done2.body.text, /no more open issues/);
   assert.match(pmInbox(), /@orion has no more open Jira issues/);
   assert.match((await internal(t2, '/mcp/jira_next_task')).body.text, /No open issues are assigned to you/);

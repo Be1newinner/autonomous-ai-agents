@@ -52,6 +52,8 @@ export const configSchema = z.object({
     .object({
       /** Developers ask the Project Manager; only the PM asks the human. */
       questionsViaPm: z.boolean().optional(),
+      /** Developers work in rounds; the Project Manager starts each round in a fresh session. */
+      rhythm: z.boolean().optional(),
     })
     .optional(),
   worktrees: z.object({ copy: z.array(z.string()).optional(), setup: z.array(z.string()).optional() }).optional(),
@@ -119,7 +121,7 @@ export class ProjectConfigService {
       ...(s.rootBranch ? { rootBranch: s.rootBranch } : {}),
       worktrees: { copy: s.worktreeCopy, setup: s.worktreeSetup },
       quality: { verify: s.verifyCommands, requireAcceptance: s.requireAcceptance, reviewBeforeMerge: s.reviewBeforeMerge },
-      team: { questionsViaPm: s.questionsViaPm },
+      team: { questionsViaPm: s.questionsViaPm, rhythm: s.rhythm },
       defaults: {
         model: s.defaultModel,
         subagentModel: s.defaultSubagentModel,
@@ -221,6 +223,7 @@ export class ProjectConfigService {
         ...(cfg.quality?.requireAcceptance !== undefined ? { requireAcceptance: cfg.quality.requireAcceptance } : {}),
         ...(cfg.quality?.reviewBeforeMerge !== undefined ? { reviewBeforeMerge: cfg.quality.reviewBeforeMerge } : {}),
         ...(cfg.team?.questionsViaPm !== undefined ? { questionsViaPm: cfg.team.questionsViaPm } : {}),
+        ...(cfg.team?.rhythm !== undefined ? { rhythm: cfg.team.rhythm } : {}),
         ...(cfg.worktrees?.copy ? { worktreeCopy: cfg.worktrees.copy } : {}),
         ...(cfg.worktrees?.setup ? { worktreeSetup: cfg.worktrees.setup } : {}),
         ...(cfg.defaults && 'model' in cfg.defaults ? { defaultModel: cfg.defaults.model ?? null } : {}),

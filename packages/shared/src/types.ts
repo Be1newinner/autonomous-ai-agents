@@ -57,6 +57,12 @@ export interface ProjectSettings {
    * PM asks the human (and decides what's worth asking). A developer left waiting gets another task.
    */
   questionsViaPm: boolean;
+  /**
+   * Developers work in rounds: one task each, and whoever finishes waits for the rest. When every
+   * developer's task is merged, the Project Manager restarts in a fresh session (small context)
+   * and assigns the next round.
+   */
+  rhythm: boolean;
 }
 
 export interface Project {

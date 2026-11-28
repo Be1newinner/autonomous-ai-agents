@@ -26,7 +26,7 @@ export function parseVerdict(out: string): 'pass' | 'fail' | null {
   return m ? (m[1]!.toUpperCase() === 'PASS' ? 'pass' : 'fail') : null;
 }
 
-export function reviewPrompt(o: { project: string; taskKey: string; summary: string; criteria: string[]; stat: string; diff: string; truncated: boolean }): string {
+export function reviewPrompt(o: { project: string; taskKey: string; summary: string; criteria: string[]; handover?: string; stat: string; diff: string; truncated: boolean }): string {
   const criteria = o.criteria.length
     ? o.criteria.map((c, i) => `${i + 1}. ${c}`).join('\n')
     : `(none were written down; judge the work against the task title: "${o.summary}")`;
@@ -35,7 +35,7 @@ Check the diff below against the acceptance criteria. Don't change anything. Don
 
 Acceptance criteria:
 ${criteria}
-
+${o.handover ? `\nThe developer's handover note (their claims; verify them against the diff, don't take them on trust):\n${o.handover.slice(0, 4000)}\n` : ''}
 Diff summary:
 ${o.stat}
 
@@ -45,6 +45,7 @@ ${o.diff}
 Reply in this exact shape:
 VERDICT: PASS or VERDICT: FAIL
 Then one line per criterion: "met", "not met" or "can't tell from the diff", with a short reason.
+Then, if the handover note claims something the diff doesn't show, say which claim.
 Then, only if something is wrong, list concrete problems (missing behaviour, obvious bugs, missing tests for new logic) with file paths.
 FAIL only when a criterion is clearly not met or there is a real bug. Be brief.`;
 }
@@ -87,7 +88,7 @@ export async function reviewTask(
   lead: Agent,
   project: Project,
   cwd: string,
-  info: { taskKey: string; summary: string; criteria: string[]; branch: string },
+  info: { taskKey: string; summary: string; criteria: string[]; handover?: string; branch: string },
 ): Promise<TaskReviewResult> {
   const d = await diffFor(cwd, info.branch).catch(() => null);
   if (!d || !d.diff.trim()) return { verdict: 'inconclusive', text: 'There is no diff to review.' };
@@ -98,7 +99,7 @@ export async function reviewTask(
     mkdirSync(lead.claudeConfigDir, { recursive: true });
     env.CLAUDE_CONFIG_DIR = lead.claudeConfigDir;
   }
-  const prompt = reviewPrompt({ project: project.name, taskKey: info.taskKey, summary: info.summary, criteria: info.criteria, ...d });
+  const prompt = reviewPrompt({ project: project.name, taskKey: info.taskKey, summary: info.summary, criteria: info.criteria, handover: info.handover, ...d });
   const r = await run(bin, ['-p', prompt, '--permission-mode', 'plan', '--output-format', 'text', '--model', REVIEW_MODEL], cwd, env);
   if (!r.ok || !r.out.trim()) return { verdict: 'inconclusive', text: `The reviewer couldn't run${r.err ? `: ${r.err.trim().slice(-300)}` : ''}.` };
   const v = parseVerdict(r.out);

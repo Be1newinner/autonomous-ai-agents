@@ -184,7 +184,17 @@ if (manifest?.jira) {
       description: manifest.isLead
         ? 'Move a Jira issue to another status, e.g. "In Review" or "Done".'
         : 'Move a Jira issue assigned to you to another status, e.g. "In Review". Only the Lead or the human can close issues.',
-      inputSchema: { key, to: z.string().describe('Target status name, e.g. "In Review"') },
+      inputSchema: {
+        key,
+        to: z.string().describe('Target status name, e.g. "In Review"'),
+        handover: z
+          .string()
+          .max(6000)
+          .optional()
+          .describe(
+            'Required when you hand your current task over for review. For each acceptance criterion, one line on how it is met (file or test that shows it); then anything not done, assumptions and risks. Terse.',
+          ),
+      },
     },
     async (args) => run('jira_transition', args, 30_000),
   );
@@ -283,6 +293,16 @@ if (manifest?.isLead) {
       },
     },
     async (args) => run('merge_task', args, 60_000),
+  );
+  server.registerTool(
+    'end_round',
+    {
+      description:
+        'Rhythm mode only: close the current round now. After this turn Crew restarts you in a fresh session with a short brief, and you assign the next round. ' +
+        'With Jira, Crew ends rounds on its own once every developer\'s task is merged; call this without Jira, or when a task can\'t be finished this round.',
+      inputSchema: {},
+    },
+    async (args) => run('end_round', args, 30_000),
   );
 }
 
