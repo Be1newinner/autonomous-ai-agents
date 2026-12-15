@@ -1,9 +1,10 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
+import { parseArrange, type Arrange } from './gridFit';
 
 /**
  * Per-project window layout, remembered in this browser profile:
- * pane order, hidden panes, pane sizes, and the sizes of the side panels.
+ * pane order, hidden panes, pane sizes, how the panes are arranged, and the sizes of the side panels.
  */
 export interface Layout {
   /** Developer pane order (agent ids). Agents not listed go at the end. */
@@ -12,8 +13,14 @@ export interface Layout {
   hidden: string[];
   /** Pane size: 1 = normal, 2 = double width, 3 = double width and height. */
   size: Record<string, 1 | 2 | 3>;
-  /** Relative widths of the developer grid's columns (dragged by their borders). Missing = 1. */
+  /** Automatic grid, side by side (one row of columns) or stacked (one column of rows). */
+  arrange: Arrange;
+  /** Relative widths of the automatic grid's columns (dragged by their borders). Missing = 1. */
   colWeights: number[];
+  /** Relative widths of the side by side columns, left to right. Missing = 1. */
+  sideWeights: number[];
+  /** Relative heights of the stacked rows, top to bottom. Missing = 1. */
+  stackWeights: number[];
   commsWidth: number;
   commsHidden: boolean;
   sidebarWidth: number;
@@ -29,7 +36,10 @@ const DEFAULT: Layout = {
   order: [],
   hidden: [],
   size: {},
+  arrange: 'auto',
   colWeights: [],
+  sideWeights: [],
+  stackWeights: [],
   commsWidth: LIMITS.comms.def,
   commsHidden: false,
   sidebarWidth: LIMITS.sidebar.def,
@@ -41,7 +51,10 @@ const keyFor = (projectId: string | null) => `crew.layout.${projectId ?? 'none'}
 function load(projectId: string | null): Layout {
   try {
     const raw = localStorage.getItem(keyFor(projectId));
-    if (raw) return { ...DEFAULT, ...JSON.parse(raw) };
+    if (raw) {
+      const saved = { ...DEFAULT, ...JSON.parse(raw) } as Layout;
+      return { ...saved, arrange: parseArrange(saved.arrange) };
+    }
   } catch {}
   return DEFAULT;
 }
@@ -102,6 +115,9 @@ export function useLayout(projectId: string | null) {
     grow: (id: string) => update((l) => ({ ...l, size: { ...l.size, [id]: Math.min(3, (l.size[id] ?? 1) + 1) as 1 | 2 | 3 } })),
     shrink: (id: string) => update((l) => ({ ...l, size: { ...l.size, [id]: Math.max(1, (l.size[id] ?? 1) - 1) as 1 | 2 | 3 } })),
     setColWeights: (w: number[]) => update((l) => ({ ...l, colWeights: w })),
+    setSideWeights: (w: number[]) => update((l) => ({ ...l, sideWeights: w })),
+    setStackWeights: (w: number[]) => update((l) => ({ ...l, stackWeights: w })),
+    setArrange: (arrange: Arrange) => update((l) => ({ ...l, arrange })),
     setCommsWidth: (w: number) => update((l) => ({ ...l, commsWidth: clamp(Math.round(w), LIMITS.comms.min, LIMITS.comms.max) })),
     toggleComms: () => update((l) => ({ ...l, commsHidden: !l.commsHidden })),
     setSidebarWidth: (w: number) => update((l) => ({ ...l, sidebarWidth: clamp(Math.round(w), LIMITS.sidebar.min, LIMITS.sidebar.max) })),
