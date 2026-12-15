@@ -32,11 +32,33 @@ export async function uncommittedFiles(cwd: string, untrackedCounts?: (path: str
   );
 }
 
+/** Process groups of checks still running, stopped if the Hub exits (detached groups don't get the terminal's Ctrl-C). */
+const running = new Set<number>();
+let exitHook = false;
+
+function killGroup(pid: number | undefined) {
+  if (!pid) return;
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    // Already gone.
+  }
+}
+
 function runCommand(cmd: string, cwd: string, timeoutMs: number): Promise<{ code: number | null; output: string; timedOut: boolean }> {
   return new Promise((resolve) => {
     let output = '';
     let timedOut = false;
-    const child = spawn('bash', ['-lc', cmd], { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    // Its own process group, so a timeout can stop everything the check started (a test runner's workers,
+    // `sleep` in `a; b`), not just bash. A child left behind would keep the output pipe open, and
+    // 'close' would not fire until it exited on its own.
+    const child = spawn('bash', ['-lc', cmd], { cwd, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    const pid = child.pid;
+    if (pid) running.add(pid);
+    if (!exitHook) {
+      exitHook = true;
+      process.once('exit', () => running.forEach(killGroup));
+    }
     const add = (b: Buffer) => {
       output += b.toString();
       if (output.length > TAIL_CHARS * 8) output = output.slice(-TAIL_CHARS * 4);
@@ -45,14 +67,16 @@ function runCommand(cmd: string, cwd: string, timeoutMs: number): Promise<{ code
     child.stderr.on('data', add);
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill('SIGKILL');
+      killGroup(child.pid);
     }, timeoutMs);
     child.on('error', (e) => {
       clearTimeout(timer);
+      if (pid) running.delete(pid);
       resolve({ code: 1, output: output + String(e.message), timedOut });
     });
     child.on('close', (code) => {
       clearTimeout(timer);
+      if (pid) running.delete(pid);
       resolve({ code, output, timedOut });
     });
   });
@@ -64,7 +88,16 @@ export async function verifyWork(
   timeoutMs = CHECK_TIMEOUT_MS,
   opts: { untrackedCounts?: (path: string) => boolean } = {},
 ): Promise<VerifyResult> {
-  const dirty = await uncommittedFiles(cwd, opts.untrackedCounts).catch(() => []);
+  let dirty: string[];
+  try {
+    dirty = await uncommittedFiles(cwd, opts.untrackedCounts);
+  } catch (err) {
+    // Fail closed: a worktree git can't read must not pass as "nothing uncommitted".
+    return {
+      ok: false,
+      report: `Crew couldn't check for uncommitted changes in ${cwd}: ${(err as Error).message}. Make sure your worktree is intact, then move the task to review again.`,
+    };
+  }
   if (dirty.length) {
     return {
       ok: false,

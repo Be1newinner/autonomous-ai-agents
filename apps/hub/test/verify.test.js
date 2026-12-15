@@ -53,3 +53,20 @@ test('a hanging check is killed at the timeout', async () => {
   assert.equal(r.ok, false);
   assert.match(r.report, /timed out/);
 });
+
+test('a hanging check is killed at the timeout even when it started child processes', async () => {
+  // `bash -lc` forks `sleep` here (it can't exec it directly), so killing only bash would leave
+  // `sleep` holding the output pipe open, and the check would wait the full 30 seconds.
+  const started = Date.now();
+  const r = await verifyWork(repo, ['sleep 30; echo never'], 300);
+  assert.equal(r.ok, false);
+  assert.match(r.report, /timed out/);
+  assert.ok(Date.now() - started < 10_000, `took ${Date.now() - started}ms`);
+});
+
+test('a folder git cannot read is refused rather than treated as clean', async () => {
+  const notRepo = mkdtempSync(join(tmpdir(), 'crew-verify-norepo-'));
+  const r = await verifyWork(notRepo, ['true']);
+  assert.equal(r.ok, false);
+  assert.match(r.report, /couldn't check for uncommitted changes/i);
+});
