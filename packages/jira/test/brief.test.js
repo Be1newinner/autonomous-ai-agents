@@ -30,3 +30,27 @@ test('brief leaves out links, comments and URL, and trims long descriptions', ()
   assert.match(long, /4900 more characters; call jira_get with full=true/);
   assert.ok(long.length < issueText(issue('x'.repeat(5000))).length);
 });
+
+test('a trimmed brief keeps the acceptance criteria at the end of a long description', () => {
+  const desc = `${'Background. '.repeat(300)}\n\nAcceptance criteria:\n- adds an item to the cart\n- run: pnpm test -- cart`;
+  const b = issueBrief(issue(desc), 200);
+  assert.match(b, /Acceptance criteria:\n- adds an item to the cart\n- run: pnpm test -- cart$/);
+  assert.match(b, /more characters; call jira_get with full=true/);
+  assert.ok(b.length < 600, `brief stays short (${b.length})`);
+
+  // Criteria near the top: the cut keeps them and nothing is repeated.
+  const top = issueBrief(issue(`Acceptance criteria:\n- one\n\n${'Notes. '.repeat(400)}`), 200);
+  assert.equal(top.match(/Acceptance criteria/g).length, 1);
+  assert.match(top, /- one/);
+  assert.ok(top.length < 400);
+
+  // Criteria in the middle: kept, and the notes after them are not mistaken for criteria.
+  const mid = issueBrief(issue(`${'Intro. '.repeat(100)}\n\nAcceptance criteria:\n1. first\n2. second\n\nNotes:\n${'Later. '.repeat(300)}`), 200);
+  assert.match(mid, /Acceptance criteria:\n1\. first\n2\. second$/);
+  assert.doesNotMatch(mid, /Later\./);
+
+  // Very long criteria are capped too.
+  const huge = issueBrief(issue(`intro\n\nDefinition of done:\n${'- check\n'.repeat(1000)}`), 100);
+  assert.ok(huge.length < 2300);
+  assert.match(huge, /criteria continue; call jira_get with full=true/);
+});
