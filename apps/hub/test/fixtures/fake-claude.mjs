@@ -7,8 +7,26 @@ if (process.argv.includes('--version')) {
   process.exit(0);
 }
 if (process.argv.includes('-p')) {
-  const prompt = process.argv[process.argv.indexOf('-p') + 1] ?? '';
+  // Like the real CLI: the prompt follows -p, or comes on stdin when it doesn't.
+  const next = process.argv[process.argv.indexOf('-p') + 1];
+  let prompt = next && !next.startsWith('--') ? next : '';
+  if (!prompt && !process.stdin.isTTY) {
+    const chunks = [];
+    for await (const c of process.stdin) chunks.push(c);
+    prompt = Buffer.concat(chunks).toString('utf8');
+  }
   const mode = process.argv[process.argv.indexOf('--permission-mode') + 1];
+  const model = process.argv.includes('--model') ? process.argv[process.argv.indexOf('--model') + 1] : 'default';
+  if (process.env.FAKE_REVIEW_LOG) {
+    const { appendFileSync } = await import('node:fs');
+    appendFileSync(process.env.FAKE_REVIEW_LOG, JSON.stringify({ model, viaStdin: !(next && !next.startsWith('--')), prompt }) + '\n');
+  }
+  // Per-model reviewer output, for tests of the second opinion.
+  const byModel = process.env.FAKE_REVIEW_BY_MODEL ? JSON.parse(process.env.FAKE_REVIEW_BY_MODEL) : null;
+  if (prompt.includes('VERDICT') && byModel && model in byModel) {
+    console.log(byModel[model]);
+    process.exit(0);
+  }
   if (prompt.includes('VERDICT') && process.env.FAKE_REVIEW_VERDICT) {
     console.log(`VERDICT: ${process.env.FAKE_REVIEW_VERDICT}\n1. met\n(model ${process.argv[process.argv.indexOf('--model') + 1]})`);
     process.exit(0);
