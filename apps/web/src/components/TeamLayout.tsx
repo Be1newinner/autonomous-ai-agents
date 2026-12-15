@@ -4,15 +4,13 @@ import type { AgentView } from '@crew/shared/types';
 import type { LayoutApi } from '@/lib/layout';
 import type { PaneLayoutControls } from './PaneMenu';
 import { Button } from './ui';
-import { fitColumns, lastPaneSpan } from '@/lib/gridFit';
+import { MIN_COL_PX, MIN_ROW_PX, SCROLL_MIN_COL_PX, SCROLL_MIN_ROW_PX, borderOffset, dragBorder, lastPaneSpan, minTrackLength, paneGrid, weightsFor } from '@/lib/gridFit';
 
 const STORAGE_KEY = 'crew.pmHeightPct';
 const MIN_PCT = 18;
 const MAX_PCT = 82;
 /** Panes touch: a 1px line (the grid's background) is all that separates them. */
 const GRID_GAP = 1;
-/** Narrowest a column may be dragged to, in px. */
-const MIN_COL_PX = 220;
 const DRAG_TYPE = 'application/x-crew-agent';
 
 function loadPct() {
@@ -24,8 +22,9 @@ function loadPct() {
 }
 
 /**
- * Developers in a grid on top; the Project Manager (the Lead, the project's
- * main CLI) docked full-width at the bottom, with a draggable divider.
+ * Developers on top, in an automatic grid, side by side or stacked (picked in a
+ * pane's ⋯ menu); the Project Manager (the Lead, the project's main CLI) docked
+ * full-width at the bottom, with a draggable divider.
  * Panes can be resized, reordered (drag the header, or the ⋯ menu) and hidden.
  */
 export function TeamLayout({
@@ -49,13 +48,13 @@ export function TeamLayout({
   const [pct, setPct] = useState(40);
   const [dragging, setDragging] = useState(false);
   const [gridSize, setGridSize] = useState({ w: 0, h: 0 });
-  const gridWidth = gridSize.w;
   const [dropTarget, setDropTarget] = useState<string | null>(null);
-  const [colDrag, setColDrag] = useState<number | null>(null);
+  /** The border being dragged: between columns `i` and `i + 1`, or between rows. */
+  const [border, setBorder] = useState<{ axis: 'col' | 'row'; i: number } | null>(null);
 
   useEffect(() => setPct(loadPct()), []);
 
-  // The grid's size decides the column count (see fitColumns), so panes never get too narrow.
+  // The grid's size decides the automatic column count (see fitColumns) and where the borders sit.
   useEffect(() => {
     const el = grid.current;
     if (!el) return;
@@ -88,42 +87,44 @@ export function TeamLayout({
   }, [dragging, pct]);
 
   const { layout } = lay;
+  const arrange = layout.arrange;
   const ids = workers.map((w) => w.id);
   const byId = new Map(workers.map((w) => [w.id, w]));
   const orderedIds = lay.ordered(ids);
   const shown = orderedIds.filter((id) => !layout.hidden.includes(id)).map((id) => byId.get(id)!);
-  // The most readable grid for this many panes: 4 panes are 2x2, one fills the screen.
-  const colCount = fitColumns(shown.length, gridSize.w, gridSize.h);
-  // With every pane normal size, the last one widens to fill the last row.
+  // Auto: the most readable grid for this many panes (4 panes are 2x2, one fills the screen).
+  // Side by side: one row of columns. Stacked: one column of rows.
+  const g = paneGrid(arrange, shown.length, gridSize.w, gridSize.h);
+  const colCount = g.cols;
+  const rowCount = g.rows;
+  // In the automatic grid, with every pane normal size, the last one widens to fill the last row.
   const allNormal = shown.every((a) => (layout.size[a.id] ?? 1) === 1);
-  const fillSpan = allNormal ? lastPaneSpan(shown.length, colCount) : 1;
-  const weights = Array.from({ length: colCount }, (_, i) => layout.colWeights[i] ?? 1);
-  const weightTotal = weights.reduce((a, b) => a + b, 0);
+  const fillSpan = arrange === 'auto' && allNormal ? lastPaneSpan(shown.length, colCount) : 1;
+  const colWeights = weightsFor(arrange === 'columns' ? layout.sideWeights : arrange === 'auto' ? layout.colWeights : [], colCount);
+  const rowWeights = rowCount ? weightsFor(arrange === 'rows' ? layout.stackWeights : [], rowCount) : [];
+  // Side by side and stacked panes never get smaller than a readable minimum; the area scrolls instead.
+  const minWidth = arrange === 'columns' ? minTrackLength(colWeights, SCROLL_MIN_COL_PX, GRID_GAP) : 0;
+  const minHeight = arrange === 'rows' ? minTrackLength(rowWeights, SCROLL_MIN_ROW_PX, GRID_GAP) : 0;
+  const setColWeights = arrange === 'columns' ? lay.setSideWeights : lay.setColWeights;
 
-  // Dragging the border between column `colDrag` and the next one moves width between those two columns.
+  // Dragging a border moves size between the two tracks on either side of it.
   useEffect(() => {
-    if (colDrag === null) return;
-    const i = colDrag;
+    if (border === null) return;
+    const { axis, i } = border;
     const move = (e: MouseEvent) => {
       const el = grid.current;
       if (!el) return;
       const r = el.getBoundingClientRect();
-      const usable = r.width - GRID_GAP * (colCount - 1);
-      const px = weights.map((w) => (usable * w) / weightTotal);
-      const pairStart = px.slice(0, i).reduce((a, b) => a + b, 0) + GRID_GAP * i;
-      const pair = px[i]! + px[i + 1]!;
-      if (pair < MIN_COL_PX * 2) return;
-      const left = Math.min(pair - MIN_COL_PX, Math.max(MIN_COL_PX, e.clientX - r.left - pairStart));
-      const pairWeight = weights[i]! + weights[i + 1]!;
-      const next = [...weights];
-      next[i] = (pairWeight * left) / pair;
-      next[i + 1] = pairWeight - next[i]!;
-      lay.setColWeights(next);
+      const next =
+        axis === 'col'
+          ? dragBorder(colWeights, i, e.clientX - r.left, r.width, GRID_GAP, MIN_COL_PX)
+          : dragBorder(rowWeights, i, e.clientY - r.top, r.height, GRID_GAP, MIN_ROW_PX);
+      if (next) (axis === 'col' ? setColWeights : lay.setStackWeights)(next);
     };
-    const up = () => setColDrag(null);
+    const up = () => setBorder(null);
     window.addEventListener('mousemove', move);
     window.addEventListener('mouseup', up);
-    document.body.style.cursor = 'col-resize';
+    document.body.style.cursor = axis === 'col' ? 'col-resize' : 'row-resize';
     document.body.style.userSelect = 'none';
     return () => {
       window.removeEventListener('mousemove', move);
@@ -131,14 +132,7 @@ export function TeamLayout({
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
     };
-  }, [colDrag, colCount, weights.join(','), lay.setColWeights]);
-
-  /** Left edge (px) of the border after column `i`, centered in the gap. */
-  const borderLeft = (i: number, width: number) => {
-    const usable = width - GRID_GAP * (colCount - 1);
-    const before = weights.slice(0, i + 1).reduce((a, b) => a + b, 0);
-    return (usable * before) / weightTotal + GRID_GAP * i + GRID_GAP / 2;
-  };
+  }, [border?.axis, border?.i, colWeights.join(','), rowWeights.join(','), setColWeights, lay.setStackWeights]);
 
   const hiddenAgents = [...workers, ...(lead ? [lead] : [])].filter((a) => layout.hidden.includes(a.id));
   const leadHidden = Boolean(lead && layout.hidden.includes(lead.id));
@@ -147,6 +141,8 @@ export function TeamLayout({
     const i = shown.findIndex((x) => x.id === a.id);
     return {
       size: layout.size[a.id] ?? 1,
+      arrange,
+      onArrange: lay.setArrange,
       onGrow: () => lay.grow(a.id),
       onShrink: () => lay.shrink(a.id),
       onMoveLeft: i > 0 ? () => lay.moveTo(a.id, shown[i - 1]!.id, ids) : undefined,
@@ -175,54 +171,70 @@ export function TeamLayout({
   );
 
   const developers = (
-    <div
-      ref={grid}
-      className="relative grid min-h-0 flex-1 auto-rows-fr gap-px bg-line"
-      style={{ gridTemplateColumns: weights.map((w) => `minmax(0, ${w}fr)`).join(' '), gridAutoFlow: 'dense' }}
-    >
-      {colCount > 1 &&
-        weights.slice(0, -1).map((_, i) => (
-          <div
-            key={`border-${i}`}
-            role="separator"
-            aria-orientation="vertical"
-            title="Drag to resize the columns (double-click to reset)"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              setColDrag(i);
-            }}
-            onDoubleClick={() => lay.setColWeights([])}
-            className="group absolute bottom-0 top-0 z-20 flex w-2 -translate-x-1/2 cursor-col-resize justify-center"
-            style={{ left: borderLeft(i, gridWidth) }}
-          >
-            <div className={`h-full w-0.5 transition-colors ${colDrag === i ? 'bg-violet-500' : 'bg-transparent group-hover:bg-violet-500/70'}`} />
-          </div>
-        ))}
-      {shown.map((a, idx) => {
-        const size = layout.size[a.id] ?? 1;
-        const span = idx === shown.length - 1 && fillSpan > 1 ? fillSpan : Math.min(size >= 2 ? 2 : 1, colCount);
-        return (
-          <div
-            key={a.id}
-            className="relative min-h-0 min-w-0"
-            style={{ gridColumn: `span ${span}`, gridRow: size === 3 ? 'span 2' : undefined }}
-            onDragOver={(e) => {
-              if (!e.dataTransfer.types.includes(DRAG_TYPE)) return;
-              e.preventDefault();
-              setDropTarget(a.id);
-            }}
-            onDragLeave={() => setDropTarget((t) => (t === a.id ? null : t))}
-            onDrop={(e) => {
-              const id = e.dataTransfer.getData(DRAG_TYPE);
-              setDropTarget(null);
-              if (id) lay.moveTo(id, a.id, ids);
-            }}
-          >
-            {renderPane(a, controlsFor(a))}
-            {dropTarget === a.id && <div className="pointer-events-none absolute inset-0 z-10 ring-2 ring-inset ring-violet-500" aria-hidden />}
-          </div>
-        );
-      })}
+    // Side by side and stacked panes keep a minimum size; past that, this area scrolls.
+    <div className={`relative min-h-0 flex-1 ${arrange === 'auto' ? 'overflow-hidden' : 'overflow-auto'}`}>
+      <div
+        ref={grid}
+        data-arrange={arrange}
+        className="absolute inset-0 grid gap-px bg-line"
+        style={{
+          gridTemplateColumns: colWeights.map((w) => `minmax(0, ${w}fr)`).join(' '),
+          gridTemplateRows: rowCount ? rowWeights.map((w) => `minmax(0, ${w}fr)`).join(' ') : undefined,
+          gridAutoRows: rowCount ? undefined : 'minmax(0, 1fr)',
+          gridAutoFlow: 'dense',
+          minWidth: minWidth || undefined,
+          minHeight: minHeight || undefined,
+        }}
+      >
+        {colCount > 1 &&
+          colWeights.slice(0, -1).map((_, i) => (
+            <Border
+              key={`col-${i}`}
+              axis="col"
+              at={borderOffset(colWeights, i, gridSize.w, GRID_GAP)}
+              active={border?.axis === 'col' && border.i === i}
+              onStart={() => setBorder({ axis: 'col', i })}
+              onReset={() => setColWeights([])}
+            />
+          ))}
+        {rowCount !== null &&
+          rowCount > 1 &&
+          rowWeights.slice(0, -1).map((_, i) => (
+            <Border
+              key={`row-${i}`}
+              axis="row"
+              at={borderOffset(rowWeights, i, gridSize.h, GRID_GAP)}
+              active={border?.axis === 'row' && border.i === i}
+              onStart={() => setBorder({ axis: 'row', i })}
+              onReset={() => lay.setStackWeights([])}
+            />
+          ))}
+        {shown.map((a, idx) => {
+          const size = arrange === 'auto' ? (layout.size[a.id] ?? 1) : 1;
+          const span = idx === shown.length - 1 && fillSpan > 1 ? fillSpan : Math.min(size >= 2 ? 2 : 1, colCount);
+          return (
+            <div
+              key={a.id}
+              className="relative min-h-0 min-w-0"
+              style={{ gridColumn: `span ${span}`, gridRow: size === 3 ? 'span 2' : undefined }}
+              onDragOver={(e) => {
+                if (!e.dataTransfer.types.includes(DRAG_TYPE)) return;
+                e.preventDefault();
+                setDropTarget(a.id);
+              }}
+              onDragLeave={() => setDropTarget((t) => (t === a.id ? null : t))}
+              onDrop={(e) => {
+                const id = e.dataTransfer.getData(DRAG_TYPE);
+                setDropTarget(null);
+                if (id) lay.moveTo(id, a.id, ids);
+              }}
+            >
+              {renderPane(a, controlsFor(a))}
+              {dropTarget === a.id && <div className="pointer-events-none absolute inset-0 z-10 ring-2 ring-inset ring-violet-500" aria-hidden />}
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 
@@ -277,6 +289,29 @@ export function TeamLayout({
       <div className="flex min-h-0 flex-col" style={{ flexBasis: `${pct}%`, flexGrow: 1, flexShrink: 1 }}>
         {renderPane(lead, { onHide: () => lay.hide(lead.id) })}
       </div>
+    </div>
+  );
+}
+
+/** The draggable border between two columns (`col`) or two rows (`row`), `at` px from the grid's start. */
+function Border({ axis, at, active, onStart, onReset }: { axis: 'col' | 'row'; at: number; active: boolean; onStart: () => void; onReset: () => void }) {
+  const col = axis === 'col';
+  return (
+    <div
+      role="separator"
+      aria-orientation={col ? 'vertical' : 'horizontal'}
+      title={`Drag to resize the ${col ? 'columns' : 'rows'} (double-click to reset)`}
+      onMouseDown={(e) => {
+        e.preventDefault();
+        onStart();
+      }}
+      onDoubleClick={onReset}
+      className={`group absolute z-20 flex justify-center ${
+        col ? 'bottom-0 top-0 w-2 -translate-x-1/2 cursor-col-resize' : 'left-0 right-0 h-2 -translate-y-1/2 cursor-row-resize flex-col'
+      }`}
+      style={col ? { left: at } : { top: at }}
+    >
+      <div className={`${col ? 'h-full w-0.5' : 'h-0.5 w-full'} transition-colors ${active ? 'bg-violet-500' : 'bg-transparent group-hover:bg-violet-500/70'}`} />
     </div>
   );
 }
