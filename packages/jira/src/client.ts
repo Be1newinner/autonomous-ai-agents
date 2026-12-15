@@ -253,9 +253,47 @@ export function issueLine(i: JiraIssueSummary, who?: string) {
  */
 export function issueBrief(i: JiraIssueDetail, maxDescription = 1200) {
   const d = i.description.trim();
-  const body = d.length > maxDescription ? `${d.slice(0, maxDescription)}\n… (${d.length - maxDescription} more characters; call jira_get with full=true for everything)` : d || '(no description)';
+  const body = d.length > maxDescription ? trimKeepingCriteria(d, maxDescription) : d || '(no description)';
   const who = i.assigneeName ?? 'unassigned';
   return `${i.key}: ${i.summary}\n${i.status} · ${i.priority ?? '-'} · ${who}\n\n${body}`;
+}
+
+/** Room kept for the acceptance criteria when a long description is trimmed. */
+const MAX_CRITERIA_CHARS = 2000;
+const CRITERIA_HEADING = /^[^\n]*\b(acceptance\s+criteria|definition\s+of\s+done)\b[^\n]*$/im;
+
+/**
+ * Trims a long description but keeps its acceptance criteria whole: they define "done", and Crew writes them at the
+ * end of the description, which is exactly the part a plain cut drops.
+ */
+function trimKeepingCriteria(d: string, max: number): string {
+  const more = (n: number) => `… (${n} more characters; call jira_get with full=true for everything)`;
+  const sec = criteriaSection(d);
+  // No criteria, or they're already inside the part a plain cut keeps.
+  if (!sec || sec.end <= max) return `${d.slice(0, max)}\n${more(d.length - max)}`;
+  let criteria = d.slice(sec.start, sec.end).trim();
+  if (criteria.length > MAX_CRITERIA_CHARS) criteria = `${criteria.slice(0, MAX_CRITERIA_CHARS)}\n… (criteria continue; call jira_get with full=true)`;
+  const head = d.slice(0, Math.min(sec.start, max)).trim();
+  const left = d.length - head.length - (sec.end - sec.start);
+  return [head, left > 0 ? more(left) : '', criteria].filter(Boolean).join('\n\n');
+}
+
+/** Where the "Acceptance criteria" heading and its list are: up to the first plain paragraph after the list. */
+function criteriaSection(d: string): { start: number; end: number } | null {
+  const m = CRITERIA_HEADING.exec(d);
+  if (!m) return null;
+  let pos = m.index + m[0].length;
+  let items = 0;
+  while (pos < d.length) {
+    const nl = d.indexOf('\n', pos + 1);
+    const lineEnd = nl < 0 ? d.length : nl;
+    const line = d.slice(pos, lineEnd).replace(/^\n/, '');
+    const isItem = /^\s*([-*•+]|\d+[.)]|\[[ xX]?\])\s+/.test(line) || (items > 0 && /^\s{2,}\S/.test(line));
+    if (line.trim() && !isItem && items > 0) break;
+    if (isItem) items++;
+    pos = lineEnd;
+  }
+  return { start: m.index, end: pos };
 }
 
 /** Full text form of an issue, given to an agent when it starts the task. */

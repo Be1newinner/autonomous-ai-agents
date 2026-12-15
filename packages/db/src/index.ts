@@ -277,6 +277,14 @@ export class CrewDb {
     };
   }
 
+  /** When the agent's first session in this worktree started (the worktree is one task's), or null. */
+  firstSessionStartInWorktree(agentId: string, worktreePath: string): string | null {
+    const r = this.sql
+      .prepare('SELECT MIN(started_at) AS t FROM sessions WHERE agent_id = ? AND worktree_path = ?')
+      .get(agentId, worktreePath) as Row | undefined;
+    return r?.t == null ? null : String(r.t);
+  }
+
   lastSession(agentId: string) {
     const r = this.sql
       .prepare('SELECT * FROM sessions WHERE agent_id = ? ORDER BY started_at DESC LIMIT 1')
