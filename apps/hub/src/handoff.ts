@@ -37,6 +37,30 @@ export interface HandoffInput {
   /** Why the old session isn't resumed: it grew too large (default), or the agent now runs on another Claude account. */
   reason?: 'context' | 'account';
   spec?: { acceptance: readonly string[]; scope: readonly string[] };
+  /** Messages the agent already received on this task (answers, decisions), oldest first. */
+  messages?: readonly { from: string; body: string }[];
+  /** The task is a Jira issue the agent can re-read with `jira_get`. */
+  jira?: boolean;
+}
+
+/** How many already-read messages, and how much of each, survive a handoff. */
+const HANDOFF_MESSAGES = 8;
+const HANDOFF_MESSAGE_CHARS = 500;
+
+/**
+ * The answers and decisions the agent got during the task. Without them a fresh session would only see its
+ * own last words, and could redo something a teammate or the human had already ruled out.
+ */
+export function messagesText(msgs: readonly { from: string; body: string }[], max = HANDOFF_MESSAGES, chars = HANDOFF_MESSAGE_CHARS): string {
+  if (!msgs.length) return '';
+  const recent = msgs.slice(-max);
+  const who = (f: string) => (f === 'human' ? 'the human' : f === 'crew' ? 'Crew' : `@${f}`);
+  const lines = recent.map((m) => {
+    const body = m.body.trim().replace(/\s*\n\s*/g, ' ');
+    return `- ${who(m.from)}: ${body.length > chars ? body.slice(0, chars) + '…' : body}`;
+  });
+  const older = msgs.length - recent.length;
+  return `Messages you received on this task${older > 0 ? ` (latest ${recent.length}; ${older} older not shown, read_inbox with include_read=true has them)` : ''}. They still apply:\n${lines.join('\n')}`;
 }
 
 export async function buildHandoff(i: HandoffInput): Promise<string> {
@@ -59,6 +83,8 @@ export async function buildHandoff(i: HandoffInput): Promise<string> {
     dirty ? `Uncommitted changes:\n${dirty.split('\n').slice(0, 15).join('\n')}` : 'No uncommitted changes.',
     said ? `Your last message before the restart:\n${said}` : '',
     i.spec ? specText(i.spec) : '',
+    i.messages?.length ? messagesText(i.messages) : '',
+    i.jira && !i.taskKey.startsWith('local-') ? `The ticket's description is not repeated here; call jira_get ${i.taskKey} if you need it.` : '',
     'Continue from here. Read the code you need rather than assuming what was done.',
   ];
   return parts.filter(Boolean).join('\n\n');

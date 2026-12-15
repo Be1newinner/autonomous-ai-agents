@@ -114,6 +114,16 @@ export class AgentManager {
 
   private branchTimer: NodeJS.Timeout;
 
+  /** Messages already delivered to the agent since it started this worktree's task, for a handoff note. */
+  private handoffMessages(projectId: string, agent: Agent, worktreePath: string): { from: string; body: string }[] {
+    const since = this.db.firstSessionStartInWorktree(agent.id, worktreePath);
+    // Unread ones are delivered by the new session's SessionStart hook, so they'd only be repeated here.
+    return this.db
+      .inbox(projectId, agent.handle, { limit: 50 })
+      .filter((m) => m.readAt && (!since || m.createdAt >= since))
+      .map((m) => ({ from: m.from, body: m.body }));
+  }
+
   /**
    * Where an agent's work starts from:
    *  1. the branch picked for this agent, if any;
@@ -423,6 +433,8 @@ export class AgentManager {
         contextTokens: last.contextTokens,
         reason: otherAccount ? 'account' : 'context',
         spec: this.db.getTaskMeta(project.id, taskKey),
+        messages: this.handoffMessages(project.id, agent, wt.path),
+        jira: Boolean(project.jira),
       }).catch(() => null);
       if (handoff) opts = { ...opts, initialPrompt: opts.initialPrompt ? `${handoff}\n\n---\n\n${opts.initialPrompt}` : handoff };
       this.db.audit('crew', 'session.handoff', agentId, { contextTokens: last.contextTokens, accountChanged: otherAccount });
