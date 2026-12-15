@@ -24,6 +24,9 @@ const HUB_APP_ID = 'crew-hub';
 const HUB_URL = `http://127.0.0.1:${HUB_PORT}`;
 const WEB_OUT = join(REPO_ROOT, 'apps/web/out');
 // CREW_WEB_URL=static loads the built UI (apps/web/out) even in development.
+// The window has no system title bar: Crew draws its own window buttons in the sidebar,
+// which leaves the whole height to the terminals. CREW_NATIVE_TITLEBAR=1 brings the system one back.
+const FRAMELESS = process.env.CREW_NATIVE_TITLEBAR !== '1';
 const DEV_URL =
   process.env.CREW_WEB_URL === 'static' ? null : (process.env.CREW_WEB_URL ?? (app.isPackaged ? null : `http://127.0.0.1:${WEB_PORT}`));
 
@@ -129,7 +132,8 @@ function createWindow() {
     minHeight: 560,
     backgroundColor: '#0b0d12',
     title: 'Crew',
-    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    // 'hidden' keeps native resizing, snapping and (on macOS) rounded corners while dropping the title bar.
+    titleBarStyle: FRAMELESS ? 'hidden' : process.platform === 'darwin' ? 'hiddenInset' : 'default',
     autoHideMenuBar: true,
     webPreferences: {
       preload: join(here, 'preload.cjs'),
@@ -152,8 +156,22 @@ function createWindow() {
     }
   });
 
+  // macOS: Crew's sidebar shows the close / minimize / full screen buttons instead of the traffic lights.
+  if (FRAMELESS && process.platform === 'darwin') win.setWindowButtonVisibility(false);
+  const sendState = () => win?.webContents.send('crew:window-state', windowState());
+  for (const ev of ['maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen']) win.on(ev, sendState);
+
   win.loadURL(DEV_URL ?? 'app://crew/index.html');
   win.on('closed', () => (win = null));
+}
+
+function windowState() {
+  return {
+    frameless: FRAMELESS,
+    platform: process.platform,
+    maximized: Boolean(win?.isMaximized()),
+    fullScreen: Boolean(win?.isFullScreen()),
+  };
 }
 
 /** Serves apps/web/out for app://crew/... with no way to escape the folder. */
@@ -187,6 +205,24 @@ function registerIpc() {
       properties: ['openDirectory', 'createDirectory'],
     });
     return res.canceled ? null : res.filePaths[0];
+  });
+
+  ipcMain.handle('crew:window-state', (e) => {
+    if (!fromUi(e)) throw new Error('Not allowed');
+    return windowState();
+  });
+
+  // The window buttons Crew draws in its sidebar. Closing goes through the usual quit question.
+  ipcMain.handle('crew:window', (e, action) => {
+    if (!fromUi(e) || !win) return;
+    if (action === 'minimize') win.minimize();
+    else if (action === 'close') win.close();
+    else if (action === 'maximize') {
+      // macOS's green button means full screen; elsewhere maximize / restore.
+      if (process.platform === 'darwin') win.setFullScreen(!win.isFullScreen());
+      else if (win.isMaximized()) win.unmaximize();
+      else win.maximize();
+    }
   });
 
   ipcMain.on('crew:notify', (e, title, body) => {

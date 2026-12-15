@@ -14,6 +14,24 @@ export interface CrewBridge {
   notify(title: string, body: string): void;
   openPath(path: string): Promise<string>;
   openInEditor(path: string): Promise<string>;
+  /** Window buttons for the frameless window (older desktop builds don't have it). */
+  window?: WindowBridge;
+}
+
+export interface WindowState {
+  /** False when the window keeps the system title bar (CREW_NATIVE_TITLEBAR=1): Crew then draws no buttons. */
+  frameless: boolean;
+  platform: string;
+  maximized: boolean;
+  fullScreen: boolean;
+}
+
+export interface WindowBridge {
+  state(): Promise<WindowState>;
+  /** Minimize, maximize or restore (full screen on macOS, like its green button), or close the window. */
+  act(action: 'minimize' | 'maximize' | 'close'): Promise<void>;
+  /** Called when the window is maximized, restored or enters or leaves full screen. Returns an unsubscribe function. */
+  onState(cb: (s: WindowState) => void): () => void;
 }
 
 declare global {

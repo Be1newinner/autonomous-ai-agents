@@ -1,26 +1,13 @@
 'use client';
 import { useEffect, useRef } from 'react';
 import { socket } from '@/lib/hub';
-
-const theme = {
-  background: '#0b0d12',
-  foreground: '#e6e8ee',
-  cursor: '#c4b5fd',
-  selectionBackground: '#3b3f5c',
-  black: '#1b1e28',
-  brightBlack: '#5c6370',
-  red: '#f87171',
-  green: '#4ade80',
-  yellow: '#facc15',
-  blue: '#60a5fa',
-  magenta: '#c084fc',
-  cyan: '#22d3ee',
-  white: '#e6e8ee',
-};
+import { onThemeChange, readTheme } from '@/lib/theme';
+import { MIN_CONTRAST, terminalTheme } from '@/lib/terminalTheme';
 
 /**
  * xterm.js view of an agent's PTY in the Hub. Output arrives over the shared
- * WebSocket; keystrokes and resizes go back the same way.
+ * WebSocket; keystrokes and resizes go back the same way. Its colors follow
+ * the app's light or dark theme, live.
  */
 export function Terminal({ agentId, running, focused }: { agentId: string; running: boolean; focused?: boolean }) {
   const host = useRef<HTMLDivElement>(null);
@@ -33,14 +20,20 @@ export function Terminal({ agentId, running, focused }: { agentId: string; runni
     (async () => {
       const [{ Terminal: XTerm }, { FitAddon }] = await Promise.all([import('@xterm/xterm'), import('@xterm/addon-fit')]);
       if (disposed || !host.current) return;
+      const mode = readTheme();
       const term = new XTerm({
         fontFamily: 'JetBrains Mono, ui-monospace, Menlo, Consolas, monospace',
         fontSize: 13,
         lineHeight: 1.15,
         cursorBlink: true,
         scrollback: 10_000,
-        theme,
+        theme: terminalTheme(mode),
+        minimumContrastRatio: MIN_CONTRAST[mode],
         allowProposedApi: false,
+      });
+      const offTheme = onThemeChange((t) => {
+        term.options.theme = terminalTheme(t);
+        term.options.minimumContrastRatio = MIN_CONTRAST[t];
       });
       const fitAddon = new FitAddon();
       term.loadAddon(fitAddon);
@@ -96,7 +89,7 @@ export function Terminal({ agentId, running, focused }: { agentId: string; runni
       ro.observe(host.current);
       fit();
 
-      cleanups.push(() => clearTimeout(sendTimer), () => ro.disconnect(), unsub, off, () => input.dispose(), () => term.dispose());
+      cleanups.push(offTheme, () => clearTimeout(sendTimer), () => ro.disconnect(), unsub, off, () => input.dispose(), () => term.dispose());
     })();
 
     return () => {

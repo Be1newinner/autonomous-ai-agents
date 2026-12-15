@@ -4,12 +4,13 @@ import type { AgentView } from '@crew/shared/types';
 import type { LayoutApi } from '@/lib/layout';
 import type { PaneLayoutControls } from './PaneMenu';
 import { Button } from './ui';
+import { fitColumns, lastPaneSpan } from '@/lib/gridFit';
 
 const STORAGE_KEY = 'crew.pmHeightPct';
 const MIN_PCT = 18;
 const MAX_PCT = 82;
-const MIN_PANE_WIDTH = 340;
-const GRID_GAP = 8;
+/** Panes touch: a 1px line (the grid's background) is all that separates them. */
+const GRID_GAP = 1;
 /** Narrowest a column may be dragged to, in px. */
 const MIN_COL_PX = 220;
 const DRAG_TYPE = 'application/x-crew-agent';
@@ -47,21 +48,18 @@ export function TeamLayout({
   const grid = useRef<HTMLDivElement>(null);
   const [pct, setPct] = useState(40);
   const [dragging, setDragging] = useState(false);
-  const [cols, setCols] = useState(2);
-  const [gridWidth, setGridWidth] = useState(0);
+  const [gridSize, setGridSize] = useState({ w: 0, h: 0 });
+  const gridWidth = gridSize.w;
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [colDrag, setColDrag] = useState<number | null>(null);
 
   useEffect(() => setPct(loadPct()), []);
 
-  // Column count from the available width, so "bigger" panes never overflow.
+  // The grid's size decides the column count (see fitColumns), so panes never get too narrow.
   useEffect(() => {
     const el = grid.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => {
-      setGridWidth(el.clientWidth);
-      setCols(Math.max(1, Math.floor(el.clientWidth / MIN_PANE_WIDTH)));
-    });
+    const ro = new ResizeObserver(() => setGridSize({ w: el.clientWidth, h: el.clientHeight }));
     ro.observe(el);
     return () => ro.disconnect();
   }, [workers.length]);
@@ -94,8 +92,11 @@ export function TeamLayout({
   const byId = new Map(workers.map((w) => [w.id, w]));
   const orderedIds = lay.ordered(ids);
   const shown = orderedIds.filter((id) => !layout.hidden.includes(id)).map((id) => byId.get(id)!);
-  // Never more columns than panes, so one selected agent fills the screen.
-  const colCount = Math.max(1, Math.min(cols, shown.length));
+  // The most readable grid for this many panes: 4 panes are 2x2, one fills the screen.
+  const colCount = fitColumns(shown.length, gridSize.w, gridSize.h);
+  // With every pane normal size, the last one widens to fill the last row.
+  const allNormal = shown.every((a) => (layout.size[a.id] ?? 1) === 1);
+  const fillSpan = allNormal ? lastPaneSpan(shown.length, colCount) : 1;
   const weights = Array.from({ length: colCount }, (_, i) => layout.colWeights[i] ?? 1);
   const weightTotal = weights.reduce((a, b) => a + b, 0);
 
@@ -160,7 +161,7 @@ export function TeamLayout({
   };
 
   const hiddenBar = hiddenAgents.length > 0 && (
-    <div className="mb-2 flex flex-wrap items-center gap-1.5 rounded-md border border-line bg-panel px-2 py-1 text-[11px]">
+    <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line bg-panel px-2 py-1 text-[11px]">
       <span className="text-muted">Hidden:</span>
       {hiddenAgents.map((a) => (
         <button key={a.id} onClick={() => lay.show(a.id)} className="rounded bg-white/5 px-1.5 py-0.5 hover:bg-white/10" style={{ color: a.color }} title="Show">
@@ -176,7 +177,7 @@ export function TeamLayout({
   const developers = (
     <div
       ref={grid}
-      className="relative grid min-h-0 flex-1 auto-rows-fr gap-2"
+      className="relative grid min-h-0 flex-1 auto-rows-fr gap-px bg-line"
       style={{ gridTemplateColumns: weights.map((w) => `minmax(0, ${w}fr)`).join(' '), gridAutoFlow: 'dense' }}
     >
       {colCount > 1 &&
@@ -191,19 +192,20 @@ export function TeamLayout({
               setColDrag(i);
             }}
             onDoubleClick={() => lay.setColWeights([])}
-            className="group absolute bottom-0 top-0 z-20 flex w-3 -translate-x-1/2 cursor-col-resize justify-center"
+            className="group absolute bottom-0 top-0 z-20 flex w-2 -translate-x-1/2 cursor-col-resize justify-center"
             style={{ left: borderLeft(i, gridWidth) }}
           >
-            <div className={`h-full w-0.5 rounded-full transition-colors ${colDrag === i ? 'bg-violet-500' : 'bg-transparent group-hover:bg-violet-500/70'}`} />
+            <div className={`h-full w-0.5 transition-colors ${colDrag === i ? 'bg-violet-500' : 'bg-transparent group-hover:bg-violet-500/70'}`} />
           </div>
         ))}
-      {shown.map((a) => {
+      {shown.map((a, idx) => {
         const size = layout.size[a.id] ?? 1;
+        const span = idx === shown.length - 1 && fillSpan > 1 ? fillSpan : Math.min(size >= 2 ? 2 : 1, colCount);
         return (
           <div
             key={a.id}
-            className={`min-h-0 min-w-0 rounded-lg ${dropTarget === a.id ? 'ring-2 ring-violet-500' : ''}`}
-            style={{ gridColumn: `span ${Math.min(size >= 2 ? 2 : 1, colCount)}`, gridRow: size === 3 ? 'span 2' : undefined }}
+            className="relative min-h-0 min-w-0"
+            style={{ gridColumn: `span ${span}`, gridRow: size === 3 ? 'span 2' : undefined }}
             onDragOver={(e) => {
               if (!e.dataTransfer.types.includes(DRAG_TYPE)) return;
               e.preventDefault();
@@ -217,6 +219,7 @@ export function TeamLayout({
             }}
           >
             {renderPane(a, controlsFor(a))}
+            {dropTarget === a.id && <div className="pointer-events-none absolute inset-0 z-10 ring-2 ring-inset ring-violet-500" aria-hidden />}
           </div>
         );
       })}
@@ -224,7 +227,7 @@ export function TeamLayout({
   );
 
   const addTeam = (
-    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-line p-4 text-center">
+    <div className="m-2 flex min-h-0 flex-1 flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-line p-4 text-center">
       <p className="text-sm font-semibold">{workers.length ? 'All developer panes are hidden' : 'Add your developers'}</p>
       <p className="max-w-md text-xs text-muted">
         {workers.length
@@ -243,7 +246,7 @@ export function TeamLayout({
 
   if (!lead || leadHidden) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col p-2">
+      <div className="flex min-h-0 flex-1 flex-col">
         {hiddenBar}
         {top}
       </div>
@@ -251,7 +254,7 @@ export function TeamLayout({
   }
 
   return (
-    <div ref={box} className={`flex min-h-0 flex-1 flex-col p-2 ${dragging ? 'cursor-row-resize select-none' : ''}`}>
+    <div ref={box} className={`flex min-h-0 flex-1 flex-col ${dragging ? 'cursor-row-resize select-none' : ''}`}>
       {hiddenBar}
       <div className="flex min-h-0 flex-col" style={{ flexBasis: `${100 - pct}%`, flexGrow: 0, flexShrink: 1 }}>
         {top}
