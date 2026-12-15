@@ -4,23 +4,34 @@ import type { AgentView, Project } from '@crew/shared/types';
 import { api } from '@/lib/hub';
 import { bridge } from '@/lib/bridge';
 import { Button, ErrorText, Modal, inputCls } from './ui';
+import { Icon, type IconName } from './icons';
+import { WindowControls } from './WindowControls';
+import { useTheme } from '@/lib/theme';
 
 export type ProjectWithAgents = Project & { agents: AgentView[] };
 export type View = 'attention' | 'agents' | 'comms' | 'reviews' | 'jira' | 'history' | 'board' | 'skills' | 'settings';
 
-export const RAIL_WIDTH = 76;
+export const RAIL_WIDTH = 48;
 
-const VIEWS: { key: View; label: string; icon: string }[] = [
-  { key: 'attention', label: 'Needs me', icon: '🔔' },
-  { key: 'agents', label: 'Agents', icon: '🤖' },
-  { key: 'comms', label: 'Team comms', icon: '💬' },
-  { key: 'reviews', label: 'Reviews', icon: '✅' },
-  { key: 'jira', label: 'Jira tasks', icon: '🗂' },
-  { key: 'history', label: 'History', icon: '⟲' },
-  { key: 'board', label: 'Board', icon: '☰' },
-  { key: 'skills', label: 'Skills', icon: '✦' },
-  { key: 'settings', label: 'Settings', icon: '⚙' },
+type NavItem = { key: View; label: string; icon: IconName };
+/** Pages in the order you work through them: the team, what's waiting on you, then planning, the record, and setup. */
+const GROUPS: NavItem[][] = [
+  [
+    { key: 'agents', label: 'Agents', icon: 'terminal' },
+    { key: 'attention', label: 'Needs me', icon: 'bell' },
+    { key: 'comms', label: 'Team comms', icon: 'chat' },
+    { key: 'reviews', label: 'Reviews', icon: 'review' },
+  ],
+  [
+    { key: 'jira', label: 'Jira tasks', icon: 'tasks' },
+    { key: 'board', label: 'Jira board', icon: 'board' },
+  ],
+  [
+    { key: 'history', label: 'History', icon: 'history' },
+    { key: 'skills', label: 'Claude skills', icon: 'sparkle' },
+  ],
 ];
+const SETTINGS: NavItem = { key: 'settings', label: 'Project settings', icon: 'settings' };
 
 export interface RailBadges {
   attention?: number;
@@ -31,8 +42,9 @@ export interface RailBadges {
 }
 
 /**
- * The main sidebar, WhatsApp style: a narrow rail of pages (Agents, Team comms,
- * Reviews, Jira tasks…) with unread badges, and the project switcher on top.
+ * The main sidebar: a narrow icon rail (pages, with unread counts), the project
+ * switcher on top, and the theme and window buttons at the bottom. `children`
+ * goes in the middle, e.g. the agents when their list is collapsed.
  */
 export function Sidebar({
   projects,
@@ -43,6 +55,7 @@ export function Sidebar({
   view,
   onView,
   badges,
+  children,
 }: {
   projects: ProjectWithAgents[];
   selected: string | null;
@@ -52,6 +65,7 @@ export function Sidebar({
   view: View;
   onView: (v: View) => void;
   badges: RailBadges;
+  children?: React.ReactNode;
 }) {
   const [adding, setAdding] = useState(false);
   const [menu, setMenu] = useState(false);
@@ -59,6 +73,7 @@ export function Sidebar({
   const [error, setError] = useState<string | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const current = projects.find((p) => p.id === selected);
+  const { theme, toggle } = useTheme();
 
   useEffect(() => {
     if (!menu) return;
@@ -89,19 +104,53 @@ export function Sidebar({
     if (folder) await add(folder);
   }
 
+  const navButton = (v: NavItem) => {
+    const badge = badges[v.key as keyof RailBadges] ?? 0;
+    const active = view === v.key;
+    const label = badge > 0 ? `${v.label} (${badge})` : v.label;
+    return (
+      <button
+        key={v.key}
+        type="button"
+        onClick={() => onView(v.key)}
+        title={label}
+        aria-label={label}
+        aria-current={active ? 'page' : undefined}
+        className={`no-drag relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
+          active ? 'bg-violet-500/20 text-fg' : 'text-muted hover:bg-white/5 hover:text-fg'
+        }`}
+      >
+        {active && <span className="absolute -left-1.5 top-2 bottom-2 w-0.5 rounded-full bg-violet-500" aria-hidden />}
+        <Icon name={v.icon} size={18} />
+        {badge > 0 && (
+          <span
+            className={`absolute -right-1 -top-1 min-w-[1rem] rounded-full px-1 text-center text-[9px] font-semibold leading-4 ${
+              v.key === 'reviews' || v.key === 'attention' ? 'bg-amber-500 text-black' : 'bg-violet-600 text-white'
+            }`}
+            aria-hidden
+          >
+            {badge > 99 ? '99+' : badge}
+          </span>
+        )}
+      </button>
+    );
+  };
+
   return (
-    <nav className="flex h-full flex-col items-center border-r border-line bg-panel-2" style={{ width: RAIL_WIDTH }}>
-      <div className="drag h-3 w-full shrink-0" />
-      <div ref={box} className="relative">
+    <nav aria-label="Crew" className="drag flex h-full min-h-0 flex-col items-center border-r border-line bg-panel-2" style={{ width: RAIL_WIDTH }}>
+      <div ref={box} className="relative mt-2 shrink-0">
         <button
+          type="button"
           onClick={() => setMenu((v) => !v)}
-          title={current ? `${current.name}: switch or add a project` : 'Add a project'}
-          className="no-drag flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-600 text-lg font-bold text-white hover:rounded-xl"
+          title={current ? `${current.name} (${current.repoPath}): switch or add a project` : 'Add a project'}
+          aria-label={current ? `Project ${current.name}: switch or add a project` : 'Add a project'}
+          aria-expanded={menu}
+          className="no-drag flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-600 text-sm font-bold text-white hover:bg-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
         >
           {current ? current.name[0]!.toUpperCase() : '+'}
         </button>
         <span
-          className={`absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full border-2 border-panel-2 ${connected ? 'bg-emerald-400' : 'bg-red-500 animate-pulse'}`}
+          className={`absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full border-2 border-panel-2 ${connected ? 'bg-emerald-400' : 'animate-pulse bg-red-500'}`}
           title={connected ? 'Connected to Hub' : 'Hub disconnected'}
         />
         {menu && (
@@ -128,33 +177,30 @@ export function Sidebar({
         )}
       </div>
 
-      <div className="mt-3 flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-y-auto px-1.5 pb-3">
-        {VIEWS.map((v) => {
-          const badge = badges[v.key as keyof RailBadges] ?? 0;
-          const active = view === v.key;
-          return (
-            <button
-              key={v.key}
-              onClick={() => onView(v.key)}
-              title={v.label}
-              className={`relative flex w-full flex-col items-center gap-0.5 rounded-xl px-1 py-2 text-[10px] leading-tight ${
-                active ? 'bg-emerald-600/25 text-fg' : 'text-muted hover:bg-white/5 hover:text-fg'
-              }`}
-            >
-              <span className="text-lg leading-none">{v.icon}</span>
-              <span className="w-full truncate text-center">{v.label}</span>
-              {badge > 0 && (
-                <span
-                  className={`absolute right-1 top-0.5 min-w-[1.1rem] rounded-full px-1 text-center text-[10px] font-semibold text-white ${
-                    v.key === 'reviews' || v.key === 'attention' ? 'bg-amber-500 text-black' : 'bg-emerald-500'
-                  }`}
-                >
-                  {badge > 99 ? '99+' : badge}
-                </span>
-              )}
-            </button>
-          );
-        })}
+      <div className="mt-2 flex shrink-0 flex-col items-center gap-1">
+        {GROUPS.map((g, i) => (
+          <div key={i} className="flex flex-col items-center gap-1">
+            {i > 0 && <span className="my-0.5 h-px w-5 bg-line" aria-hidden />}
+            {g.map(navButton)}
+          </div>
+        ))}
+      </div>
+
+      <div className="mt-2 flex min-h-0 w-full flex-1 flex-col items-center">{children}</div>
+
+      <div className="flex shrink-0 flex-col items-center gap-1 pb-1.5 pt-1">
+        {navButton(SETTINGS)}
+        <button
+          type="button"
+          onClick={toggle}
+          title={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
+          aria-label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
+          className="no-drag flex h-9 w-9 items-center justify-center rounded-lg text-muted hover:bg-white/5 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+        >
+          <Icon name={theme === 'light' ? 'moon' : 'sun'} size={17} />
+        </button>
+        <span className="my-0.5 h-px w-5 bg-line" aria-hidden />
+        <WindowControls />
       </div>
 
       {adding && (

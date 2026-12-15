@@ -7,7 +7,7 @@ import { useAttention } from '@/lib/useAttention';
 import { NeedsMe } from '@/components/NeedsMe';
 import { AgentPane } from '@/components/AgentPane';
 import { HistoryView } from '@/components/HistoryView';
-import { AgentList } from '@/components/AgentList';
+import { AgentList, RailAgents } from '@/components/AgentList';
 import { Comms } from '@/components/Comms';
 import { Reviews } from '@/components/Reviews';
 import { JiraTasks } from '@/components/JiraTasks';
@@ -18,9 +18,9 @@ import { SettingsView } from '@/components/SettingsView';
 import { SkillsView } from '@/components/SkillsView';
 import { Sidebar, RAIL_WIDTH, type ProjectWithAgents, type View } from '@/components/Sidebar';
 import { Button } from '@/components/ui';
+import { Icon } from '@/components/icons';
 import { TeamLayout } from '@/components/TeamLayout';
 import { useHorizontalDrag, useLayout } from '@/lib/layout';
-import { useTheme } from '@/lib/theme';
 import type { PaneLayoutControls } from '@/components/PaneMenu';
 
 const LAST_PROJECT = 'crew.lastProject';
@@ -194,12 +194,13 @@ export default function Home() {
   const openTasks = tasks.tasks.filter((t) => t.statusCategory !== 'done').length;
   const listAvailable = view === 'agents' && Boolean(project);
   const showList = listAvailable && !lay.layout.sidebarHidden;
+  const stopAll = () => project && api('POST', `/projects/${project.id}/stop-all`).catch((e: Error) => setToast(e.message));
   const screenAgents = onScreen.map((id) => agents.find((a) => a.id === id)!).filter(Boolean);
 
   return (
     <div
       className="grid h-screen"
-      style={{ gridTemplateColumns: [`${RAIL_WIDTH}px`, showList ? `${lay.layout.sidebarWidth}px 4px` : '', 'minmax(0, 1fr)'].filter(Boolean).join(' ') }}
+      style={{ gridTemplateColumns: [`${RAIL_WIDTH}px`, showList ? `${lay.layout.sidebarWidth}px 1px` : '', 'minmax(0, 1fr)'].filter(Boolean).join(' ') }}
     >
       <Sidebar
         projects={sidebarProjects}
@@ -210,51 +211,60 @@ export default function Home() {
         view={view}
         onView={setView}
         badges={{ attention: attention.length, comms: unreadForYou, reviews: openReviews, jira: openTasks }}
-      />
+      >
+        {listAvailable && !showList && (
+          <RailAgents
+            agents={agents}
+            selectedIds={onScreen}
+            onSelect={pickAgents}
+            onShowList={lay.toggleSidebar}
+            onAdd={() => setNewAgent(true)}
+            onStopAll={stopAll}
+          />
+        )}
+      </Sidebar>
 
-      {showList && (
+      {showList && project && (
         <>
-          <AgentList agents={agents} selectedIds={onScreen} onSelect={pickAgents} onAdd={() => setNewAgent(true)} onHide={lay.toggleSidebar} />
+          <AgentList
+            project={project}
+            agents={agents}
+            selectedIds={onScreen}
+            onSelect={pickAgents}
+            onAdd={() => setNewAgent(true)}
+            onHide={lay.toggleSidebar}
+            onStopAll={stopAll}
+          />
           <ResizeHandle onMouseDown={listDrag.start} active={listDrag.dragging} title="Drag to resize the agent list" />
         </>
       )}
 
       <main className="flex min-h-0 min-w-0 flex-col">
-        <div className="drag flex h-11 shrink-0 items-center gap-3 border-b border-line px-3">
-          {project ? (
-            <>
-              {listAvailable && lay.layout.sidebarHidden && (
-                <Button variant="ghost" className="no-drag shrink-0 px-2" onClick={lay.toggleSidebar} title="Show the agent list" aria-label="Show the agent list">
-                  » Agents
-                </Button>
-              )}
-              <div className="min-w-0">
-                <div className="truncate text-sm font-semibold">
-                  {project.name} <span className="font-normal text-muted">· {VIEW_TITLE[view]}</span>
-                </div>
-                <div className="truncate text-[11px] text-muted">
+        {/* The Agents page has no header: the terminals start at the top. Other pages get a slim one. */}
+        {(view !== 'agents' || !project) && (
+          <div className="drag flex h-9 shrink-0 items-center gap-3 border-b border-line px-3">
+            {project ? (
+              <>
+                <h1 className="min-w-0 truncate text-sm font-semibold">
+                  {VIEW_TITLE[view]} <span className="font-normal text-muted">· {project.name}</span>
+                </h1>
+                <span className="hidden min-w-0 truncate text-[11px] text-muted md:inline" title={project.repoPath}>
                   {project.repoPath} · base <span className="font-mono">{project.baseBranch}</span>
-                </div>
-              </div>
-              <div className="ml-auto flex items-center gap-1.5">
-                <span className="text-[11px] text-muted">
-                  {running}/{agents.length} running
                 </span>
-                <Button
-                  variant="danger"
-                  disabled={running === 0}
-                  title="Kill switch: stop every agent in this project"
-                  onClick={() => api('POST', `/projects/${project.id}/stop-all`).catch((e: Error) => setToast(e.message))}
-                >
-                  Stop all
-                </Button>
-              </div>
-            </>
-          ) : (
-            <span className="text-sm text-muted">No project selected</span>
-          )}
-          <ThemeToggle className={project ? '' : 'ml-auto'} />
-        </div>
+                <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                  <span className="text-[11px] text-muted">
+                    {running} of {agents.length} running
+                  </span>
+                  <Button variant="danger" disabled={running === 0} title="Kill switch: stop every agent in this project" onClick={stopAll}>
+                    Stop all
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <span className="text-sm text-muted">No project selected</span>
+            )}
+          </div>
+        )}
 
         {project && project.baseBranchOk === false && (
           <div className="flex flex-wrap items-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-200">
@@ -344,7 +354,7 @@ export default function Home() {
         )}
 
         {project && view === 'agents' && maximized && screenAgents.some((a) => a.id === maximized) && (
-          <div className="grid min-h-0 flex-1 p-2">
+          <div className="grid min-h-0 flex-1">
             <AgentPane key={maximized} {...paneProps(agents.find((a) => a.id === maximized)!)} />
           </div>
         )}
@@ -373,31 +383,13 @@ export default function Home() {
   );
 }
 
-/** Header button that switches between the dark and light themes. */
-function ThemeToggle({ className = '' }: { className?: string }) {
-  const { theme, toggle } = useTheme();
-  const label = theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode';
-  return (
-    <Button variant="ghost" className={`px-2 text-sm ${className}`} onClick={toggle} title={label} aria-label={label}>
-      {theme === 'light' ? (
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-          <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
-        </svg>
-      ) : (
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-          <circle cx="12" cy="12" r="4" />
-          <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
-        </svg>
-      )}
-    </Button>
-  );
-}
-
-/** A thin vertical bar between columns; drag it to resize. */
+/** The 1px line between the agent list and the terminals; drag it (it has a wider grip) to resize. */
 function ResizeHandle({ onMouseDown, active, title }: { onMouseDown: (e: React.MouseEvent) => void; active: boolean; title: string }) {
   return (
-    <div role="separator" aria-orientation="vertical" title={title} onMouseDown={onMouseDown} className="group relative z-10 cursor-col-resize">
-      <div className={`absolute inset-y-0 left-1/2 w-px -translate-x-1/2 transition-colors ${active ? 'bg-violet-500' : 'bg-line group-hover:bg-violet-500/70'}`} />
+    <div role="separator" aria-orientation="vertical" title={title} className={`group relative z-20 ${active ? 'bg-violet-500' : 'bg-line'}`}>
+      <div onMouseDown={onMouseDown} className="absolute inset-y-0 -left-1 -right-1 cursor-col-resize">
+        <div className="mx-auto h-full w-0.5 transition-colors group-hover:bg-violet-500/70" />
+      </div>
     </div>
   );
 }

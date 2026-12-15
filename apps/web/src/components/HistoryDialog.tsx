@@ -1,5 +1,7 @@
 'use client';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { onThemeChange, readTheme } from '@/lib/theme';
+import { MIN_CONTRAST, terminalTheme } from '@/lib/terminalTheme';
 import type { AgentView } from '@crew/shared/types';
 import { api } from '@/lib/hub';
 import { ErrorText, Modal } from './ui';
@@ -146,7 +148,7 @@ export function SessionViewer({ item }: { item: HistoryItem | null }) {
   const shown = (chat ?? []).filter((e) => toolsShown || e.role !== 'tool');
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-md border border-line bg-[#0b0d12]">
+    <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-md border border-line bg-term-bg">
       {item && (
         <div className="flex shrink-0 items-center gap-1 border-b border-line px-2 py-1">
           {tab('chat', 'Chat', !item.hasChat)}
@@ -226,7 +228,12 @@ export function ReadOnlyTerminal({ data }: { data: string }) {
         scrollback: 20_000,
         disableStdin: true,
         cursorInactiveStyle: 'none',
-        theme: { background: '#0b0d12', foreground: '#e6e8ee' },
+        theme: terminalTheme(readTheme()),
+        minimumContrastRatio: MIN_CONTRAST[readTheme()],
+      });
+      const offTheme = onThemeChange((t) => {
+        term.options.theme = terminalTheme(t);
+        term.options.minimumContrastRatio = MIN_CONTRAST[t];
       });
       const fit = new FitAddon();
       term.loadAddon(fit);
@@ -241,6 +248,7 @@ export function ReadOnlyTerminal({ data }: { data: string }) {
       const ro = new ResizeObserver(doFit);
       ro.observe(host.current);
       cleanup = () => {
+        offTheme();
         ro.disconnect();
         term.dispose();
       };

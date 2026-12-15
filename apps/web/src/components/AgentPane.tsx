@@ -5,9 +5,10 @@ import { api } from '@/lib/hub';
 import { bridge } from '@/lib/bridge';
 import { Terminal } from './Terminal';
 import { HistoryDialog } from './HistoryDialog';
-import { Button, STATUS, StatusDot, inputCls } from './ui';
+import { Button, IconButton, STATUS, StatusDot, inputCls } from './ui';
+import { Icon } from './icons';
 import { modelLabel } from '@/lib/options';
-import { PaneMenu, type PaneLayoutControls } from './PaneMenu';
+import { PaneMenu, layoutItems, type MenuItem, type PaneLayoutControls } from './PaneMenu';
 
 export function AgentPane({
   agent,
@@ -60,127 +61,117 @@ export function AgentPane({
     });
   }
 
+  const model = modelLabel(agent.model ?? defaults.model) ?? 'default';
+  const subModel = modelLabel(agent.subagentModel ?? defaults.subagentModel);
+  const modelTitle = `Main model: ${model} · Subagents: ${subModel ?? 'default'}${agent.skills.length ? ` · Skills: ${agent.skills.join(', ')}` : ''}`;
+  const name = agent.isLead ? 'Project Manager' : `@${agent.handle}`;
+  const statusText = agent.statusDetail ? `${s.label}: ${agent.statusDetail}` : s.label;
+  const start = (fresh?: boolean) =>
+    act(async () => {
+      const r = await api<{ pickedTask: string | null; warning: string | null }>('POST', `/agents/${agent.id}/start`, fresh ? { fresh: true } : {});
+      if (r.warning) onError(r.warning);
+      else if (r.pickedTask) onError(`@${agent.handle} picked up ${r.pickedTask} and is starting on it.`);
+    });
+
+  const menu: MenuItem[] = [
+    { label: 'History', onClick: () => setShowHistory(true), hint: 'past tasks' },
+    { label: 'Diff', onClick: agent.worktreePath ? onShowDiff : undefined, hint: 'worktree changes' },
+    ...(bridge() && agent.worktreePath ? [{ label: 'Open in editor', onClick: () => bridge()!.openInEditor(agent.worktreePath!) }] : []),
+    { label: 'Change task…', onClick: () => setEditingTask(true), hint: agent.taskKey ?? 'none' },
+    ...(!running && agent.claudeSessionId ? [{ label: 'New conversation', onClick: () => start(true), hint: 'same worktree' }] : []),
+    { label: 'Agent settings…', onClick: onEdit, hint: 'role, models, Jira' },
+    ...(layout && !maximized ? (['divider', ...layoutItems(layout)] as MenuItem[]) : []),
+  ];
+
   return (
     <section
-      className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-line bg-bg"
-      style={{ borderTopColor: agent.color, borderTopWidth: 2 }}
+      className="group/pane flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-term-bg"
+      aria-label={`${name} terminal`}
     >
       <header
-        className={`flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-panel px-2.5 py-1.5 ${layout?.draggable ? 'cursor-grab active:cursor-grabbing' : ''}`}
-        draggable={layout?.draggable}
+        className={`@container flex h-8 shrink-0 items-center gap-1.5 border-b border-line bg-panel pl-2 pr-1 group-focus-within/pane:bg-panel-2 ${layout?.draggable ? 'cursor-grab active:cursor-grabbing' : ''}`}
+        style={{ boxShadow: `inset 0 2px 0 ${agent.color}` }}
+        draggable={layout?.draggable && !editingTask}
         onDragStart={layout?.onDragStart}
-        title={layout?.draggable ? 'Drag to move this pane' : undefined}
+        onDoubleClick={(e) => (e.target as HTMLElement).closest('button,input') === null && onToggleMaximize()}
+        title={layout?.draggable ? 'Drag to move this pane · double-click to maximize' : 'Double-click to maximize'}
       >
-        <span className="h-5 w-5 shrink-0 rounded-full text-center text-[11px] font-bold leading-5 text-white" style={{ background: agent.color }}>
+        <span className="h-[18px] w-[18px] shrink-0 rounded-full text-center text-[10px] font-bold leading-[18px] text-white" style={{ background: agent.color }} aria-hidden>
           {agent.handle[0]!.toUpperCase()}
         </span>
-        <div className="min-w-[9rem] flex-1">
-          <div className="flex items-center gap-1.5 text-sm font-semibold">
-            {agent.isLead ? (
-              <>
-                Project Manager
-                <span className="text-xs font-normal text-muted">@{agent.handle}</span>
-                <span className="rounded bg-violet-500/20 px-1 text-[10px] font-medium text-violet-300">MAIN</span>
-              </>
-            ) : (
-              <>
-                @{agent.handle}
-                <span className="truncate text-xs font-normal text-muted">{agent.role}</span>
-              </>
-            )}
-            <BranchChip branch={agent.branch} from={agent.baseBranch ?? defaults.baseBranch} />
-          </div>
-          <div className="flex items-center gap-1.5 text-[11px]">
-            <StatusDot status={agent.status} />
-            <span className={`truncate ${s.text}`}>{agent.statusDetail ? `${s.label}: ${agent.statusDetail}` : s.label}</span>
-            <span
-              className="truncate rounded bg-white/5 px-1 text-[10px] text-muted"
-              title={`Main model: ${modelLabel(agent.model ?? defaults.model) ?? 'default'} · Subagents: ${modelLabel(agent.subagentModel ?? defaults.subagentModel) ?? 'default'}${agent.skills.length ? ` · Skills: ${agent.skills.join(', ')}` : ''}`}
-            >
-              {modelLabel(agent.model ?? defaults.model) ?? 'default'}
-              {(agent.subagentModel ?? defaults.subagentModel) && ` / ${modelLabel(agent.subagentModel ?? defaults.subagentModel)}`}
-              {agent.skills.length > 0 && ` · ${agent.skills.length} skill${agent.skills.length === 1 ? '' : 's'}`}
-            </span>
-            <span className="text-muted/50">·</span>
-            {editingTask ? (
-            <input
-              autoFocus
-              className={`${inputCls} w-56 py-0 text-[11px]`}
-              placeholder="Task key, e.g. PROJ-123 (empty = none)"
-              value={task}
-              onChange={(e) => setTask(e.target.value)}
-              onBlur={saveTask}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') saveTask();
-                if (e.key === 'Escape') setEditingTask(false);
-              }}
-            />
-          ) : (
-            <button className="min-w-0 truncate text-muted hover:text-fg" title="Change task (restarts the agent in that task's worktree)" onClick={() => setEditingTask(true)}>
-              <span className="font-mono">{agent.taskKey ?? 'no task'}</span>
-
-            </button>
-          )}
-          </div>
-        </div>
-
+        <span className="shrink-0 text-[13px] font-semibold">{name}</span>
+        {agent.isLead && <span className="hidden shrink-0 rounded bg-violet-500/20 px-1 text-[9px] font-medium text-violet-300 @md:inline">MAIN</span>}
+        {!agent.isLead && <span className="hidden min-w-0 max-w-[10rem] shrink truncate text-[11px] text-muted @2xl:inline">{agent.role}</span>}
+        <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[11px]" title={statusText}>
+          <StatusDot status={agent.status} />
+          <span className={`hidden truncate @xs:inline ${s.text}`}>{statusText}</span>
+        </span>
+        {editingTask ? (
+          <input
+            autoFocus
+            className={`${inputCls} w-48 py-0 text-[11px]`}
+            placeholder="Task key, e.g. PROJ-123 (empty = none)"
+            value={task}
+            onChange={(e) => setTask(e.target.value)}
+            onBlur={saveTask}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') saveTask();
+              if (e.key === 'Escape') setEditingTask(false);
+            }}
+          />
+        ) : (
+          <button
+            className="hidden max-w-[8rem] shrink-0 truncate rounded px-1 font-mono text-[11px] text-muted hover:bg-white/5 hover:text-fg @xl:inline"
+            title="Change task (restarts the agent in that task's worktree)"
+            onClick={() => setEditingTask(true)}
+          >
+            {agent.taskKey ?? 'no task'}
+          </button>
+        )}
+        <span className="hidden @3xl:contents">
+          <BranchChip branch={agent.branch} from={agent.baseBranch ?? defaults.baseBranch} />
+        </span>
+        <span className="hidden shrink-0 truncate rounded bg-white/5 px-1 text-[10px] text-muted @4xl:inline" title={modelTitle}>
+          {model}
+          {subModel && ` / ${subModel}`}
+        </span>
         {agent.unread > 0 && (
-          <span className="rounded-full bg-violet-600 px-1.5 text-[10px] font-semibold text-white" title="Unread messages for this agent">
+          <span className="shrink-0 rounded-full bg-violet-600 px-1.5 text-[10px] font-semibold text-white" title="Unread messages for this agent">
             {agent.unread}
           </span>
         )}
-        <div className="ml-auto flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-0.5">
           {running ? (
-            <Button variant="danger" disabled={busy} onClick={() => act(() => api('POST', `/agents/${agent.id}/stop`))}>
+            <Button variant="danger" className="h-6 px-2 py-0" disabled={busy} onClick={() => act(() => api('POST', `/agents/${agent.id}/stop`))}>
               Stop
             </Button>
           ) : (
-            <>
-              <Button
-                variant="primary"
-                disabled={busy || jiraRequired}
-                title={jiraRequired ? 'Connect a Jira account first' : undefined}
-                onClick={() =>
-                  act(async () => {
-                    const r = await api<{ pickedTask: string | null; warning: string | null }>('POST', `/agents/${agent.id}/start`, {});
-                    if (r.warning) onError(r.warning);
-                    else if (r.pickedTask) onError(`@${agent.handle} picked up ${r.pickedTask} and is starting on it.`);
-                  })
-                }
-              >
-                {agent.claudeSessionId ? 'Resume' : 'Start'}
-              </Button>
-              {agent.claudeSessionId && (
-                <Button disabled={busy} title="Start a new conversation in the same worktree" onClick={() => act(() => api('POST', `/agents/${agent.id}/start`, { fresh: true }))}>
-                  New
-                </Button>
-              )}
-            </>
-          )}
-          <Button variant="ghost" title="Past tasks and their terminal output" onClick={() => setShowHistory(true)}>
-            History
-          </Button>
-          <Button variant="ghost" title="Show changes in this agent's worktree" onClick={onShowDiff} disabled={!agent.worktreePath}>
-            Diff
-          </Button>
-          {bridge() && agent.worktreePath && (
-            <Button variant="ghost" title="Open worktree in your editor" onClick={() => bridge()!.openInEditor(agent.worktreePath!)}>
-              Open
+            <Button
+              variant="primary"
+              className="h-6 px-2 py-0"
+              disabled={busy || jiraRequired}
+              title={jiraRequired ? 'Connect a Jira account first' : agent.claudeSessionId ? 'Resume the last conversation' : undefined}
+              onClick={() => start()}
+            >
+              {agent.claudeSessionId ? 'Resume' : 'Start'}
             </Button>
           )}
-          <Button variant="ghost" title="Agent settings: role, models, skills, Jira" onClick={onEdit}>
-            ⚙
-          </Button>
-          {layout && !maximized && <PaneMenu c={layout} />}
-          <Button variant="ghost" title={maximized ? 'Back to grid' : 'Maximize'} onClick={onToggleMaximize}>
-            {maximized ? '⤡' : '⤢'}
-          </Button>
+          <IconButton label="Diff: changes in this agent's worktree" className="hidden @lg:inline-flex" onClick={onShowDiff} disabled={!agent.worktreePath}>
+            <Icon name="diff" size={14} />
+          </IconButton>
+          <IconButton label="History: past tasks and their terminal output" className="hidden @lg:inline-flex" onClick={() => setShowHistory(true)}>
+            <Icon name="history" size={14} />
+          </IconButton>
+          <PaneMenu items={menu} tip={layout?.draggable && !maximized ? 'Tip: drag a pane by its header to move it.' : undefined} />
+          <IconButton label={maximized ? 'Back to all panes' : 'Maximize this pane'} onClick={onToggleMaximize}>
+            <Icon name={maximized ? 'restore' : 'maximize'} size={13} />
+          </IconButton>
         </div>
       </header>
 
       {agent.usageLimit && <UsageLimitBar agent={agent} onError={onError} />}
       {!agent.usageLimit && agent.status === 'waiting-on-human' && (
-        <div className="flex items-center gap-2 border-b border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-xs text-sky-200">
+        <div className="flex shrink-0 items-center gap-2 border-b border-sky-500/30 bg-sky-500/10 px-2.5 py-1 text-xs text-sky-200">
           <span className="min-w-0 flex-1 truncate">Waiting for you{agent.statusDetail ? `: ${agent.statusDetail}` : ''}</span>
           <button className="shrink-0 underline" onClick={() => window.dispatchEvent(new CustomEvent('crew:view', { detail: 'attention' }))}>
             Needs me
@@ -191,7 +182,7 @@ export function AgentPane({
       <div className="relative min-h-0 flex-1">
         <Terminal agentId={agent.id} running={running} focused={maximized} />
         {jiraRequired && !running && (
-          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-bg/90 p-4 text-center">
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-term-bg/90 p-4 text-center">
             <p className="text-sm font-semibold">@{agent.handle} needs a Jira account</p>
             <p className="max-w-xs text-xs text-muted">
               Developers work only on Jira issues assigned to their own account. Connect the Jira user you've set up for @{agent.handle}.
@@ -216,13 +207,13 @@ export function AgentPane({
 function BranchChip({ branch, from }: { branch: string | null; from: string }) {
   return branch ? (
     <span
-      className="max-w-[16rem] truncate rounded bg-emerald-500/10 px-1.5 font-mono text-[11px] font-normal text-emerald-300"
+      className="max-w-[14rem] shrink-0 truncate rounded bg-emerald-500/10 px-1.5 font-mono text-[11px] font-normal text-emerald-300"
       title={`On branch ${branch} (started from ${from})`}
     >
       ⎇ {branch}
     </span>
   ) : (
-    <span className="max-w-[16rem] truncate rounded bg-white/5 px-1.5 font-mono text-[11px] font-normal text-muted" title="Branch this agent will start from">
+    <span className="max-w-[14rem] shrink-0 truncate rounded bg-white/5 px-1.5 font-mono text-[11px] font-normal text-muted" title="Branch this agent will start from">
       ⎇ from {from}
     </span>
   );
@@ -266,7 +257,7 @@ function UsageLimitBar({ agent, onError }: { agent: AgentView; onError: (msg: st
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-2 border-b border-orange-500/30 bg-orange-500/10 px-2.5 py-1.5 text-[11px] text-orange-200">
+    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-orange-500/30 bg-orange-500/10 px-2.5 py-1 text-[11px] text-orange-200">
       <span className="font-semibold">Usage limit reached</span>
       <span className="text-orange-200/80">{limit.resetText ? `resets ${limit.resetText}` : 'reset time unknown'}</span>
       <div className="ml-auto flex flex-wrap items-center gap-1.5">

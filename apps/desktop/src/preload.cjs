@@ -9,4 +9,14 @@ contextBridge.exposeInMainWorld('crew', {
   notify: (title, body) => ipcRenderer.send('crew:notify', title, body),
   openPath: (path) => ipcRenderer.invoke('crew:open-path', path),
   openInEditor: (path) => ipcRenderer.invoke('crew:open-in-editor', path),
+  // Crew draws its own window buttons (the window has no system title bar).
+  window: {
+    state: () => ipcRenderer.invoke('crew:window-state'),
+    act: (action) => ipcRenderer.invoke('crew:window', action),
+    onState: (cb) => {
+      const listener = (_e, s) => cb(s);
+      ipcRenderer.on('crew:window-state', listener);
+      return () => ipcRenderer.removeListener('crew:window-state', listener);
+    },
+  },
 });

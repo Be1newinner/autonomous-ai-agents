@@ -33,7 +33,25 @@ export function Button({
   return (
     <button
       {...props}
-      className={`no-drag inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${variants[variant]} ${className}`}
+      className={`no-drag inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 disabled:cursor-not-allowed disabled:opacity-40 ${variants[variant]} ${className}`}
+    />
+  );
+}
+
+/** A square button that shows only an icon; `label` is its tooltip and accessible name. */
+export function IconButton({
+  label,
+  className = '',
+  active,
+  ...props
+}: ButtonHTMLAttributes<HTMLButtonElement> & { label: string; active?: boolean }) {
+  return (
+    <button
+      type="button"
+      title={label}
+      aria-label={label}
+      {...props}
+      className={`no-drag inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted transition-colors hover:bg-white/10 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 disabled:cursor-not-allowed disabled:opacity-40 ${active ? 'bg-white/10 text-fg' : ''} ${className}`}
     />
   );
 }
