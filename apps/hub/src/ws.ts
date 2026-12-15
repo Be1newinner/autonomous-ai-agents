@@ -1,13 +1,12 @@
 import type { Server } from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { CrewDb } from '@crew/db';
-import type { ClientFrame, ServerFrame } from '@crew/shared/types';
+import type { ServerFrame } from '@crew/shared/types';
 import type { AgentManager } from './agents.ts';
 import type { Bus } from './bus.ts';
 import { VERSION, type HubConfig } from './config.ts';
 import { checkUpgrade } from './security.ts';
-
-const CHANNEL = /^(project|pty):[0-9a-f-]{36}$/;
+import { parseClientFrame } from './frames.ts';
 
 export function attachWebSocket(server: Server, cfg: HubConfig, db: CrewDb, bus: Bus, agents: AgentManager) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
@@ -28,15 +27,12 @@ export function attachWebSocket(server: Server, cfg: HubConfig, db: CrewDb, bus:
     send({ t: 'hello', version: VERSION });
 
     ws.on('message', (raw) => {
-      let f: ClientFrame;
-      try {
-        f = JSON.parse(String(raw));
-      } catch {
-        return send({ t: 'error', error: 'Invalid JSON' });
-      }
+      const parsed = parseClientFrame(String(raw));
+      if ('error' in parsed) return send({ t: 'error', error: parsed.error });
+      const f = parsed.frame;
       switch (f.t) {
         case 'sub': {
-          if (!CHANNEL.test(f.ch) || subs.has(f.ch)) return;
+          if (subs.has(f.ch)) return;
           subs.set(f.ch, bus.subscribe(f.ch, send));
           if (f.ch.startsWith('pty:')) {
             const agentId = f.ch.slice(4);
@@ -53,13 +49,11 @@ export function attachWebSocket(server: Server, cfg: HubConfig, db: CrewDb, bus:
           subs.delete(f.ch);
           break;
         case 'pty-in':
-          if (typeof f.data === 'string' && db.getAgent(f.agentId)) agents.writeFromHuman(f.agentId, f.data);
+          if (db.getAgent(f.agentId)) agents.writeFromHuman(f.agentId, f.data);
           break;
         case 'pty-resize':
-          agents.resize(f.agentId, Number(f.cols), Number(f.rows));
+          agents.resize(f.agentId, f.cols, f.rows);
           break;
-        default:
-          send({ t: 'error', error: 'Unknown frame' });
       }
     });
 
