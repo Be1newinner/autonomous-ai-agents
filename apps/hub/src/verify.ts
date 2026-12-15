@@ -6,6 +6,58 @@ import { git } from '@crew/git-worktrees';
 
 const CHECK_TIMEOUT_MS = 5 * 60 * 1000;
 const TAIL_CHARS = 2500;
+/** Room for the first error lines, which the tail often misses (tsc's first error, a test's assertion above a long summary). */
+const KEY_CHARS = 1500;
+
+/** A line that says what went wrong, as opposed to progress, passing tests or stack frames. */
+const KEY_LINE = /\b(error|errors|failed|failing|failure|assertion|assertionerror|expected|exception|panic(?:ked)?|traceback|cannot find|not ok)\b|[✗✕✖×]|^\s*FAIL\b/i;
+const STACK_FRAME = /^\s+at\s|node:internal|node_modules\//;
+// eslint-disable-next-line no-control-regex
+const ANSI = /\x1b\[[0-9;?]*[ -\/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)/g;
+
+/** Colour codes and cursor moves are tokens the developer pays for and can't read. */
+export const stripAnsi = (s: string) => s.replace(ANSI, '');
+
+/** Collects the first lines that report an error while a check streams its output. */
+export class KeyLines {
+  private partial = '';
+  private lines: string[] = [];
+  private used = 0;
+  private max: number;
+  constructor(max = KEY_CHARS) {
+    this.max = max;
+  }
+  add(chunk: string): void {
+    if (this.used >= this.max) return;
+    const parts = (this.partial + chunk).split('\n');
+    this.partial = parts.pop()!.slice(-2000);
+    for (const raw of parts) this.take(raw);
+  }
+  private take(raw: string): void {
+    const line = stripAnsi(raw).trimEnd();
+    if (!line.trim() || STACK_FRAME.test(line) || !KEY_LINE.test(line) || this.used >= this.max) return;
+    const cut = line.length > 300 ? line.slice(0, 300) + '…' : line;
+    this.lines.push(cut);
+    this.used += cut.length + 1;
+  }
+  result(): string[] {
+    if (this.partial) {
+      this.take(this.partial);
+      this.partial = '';
+    }
+    return this.lines;
+  }
+}
+
+/**
+ * What the developer is told about a failed check: the first error lines (so it doesn't have to run the whole
+ * suite again to find them) and the end of the output. Error lines already in the tail aren't repeated.
+ */
+export function failureExcerpt(output: string, keyLines: string[], tailChars = TAIL_CHARS): string {
+  const tail = stripAnsi(output).trim().slice(-tailChars);
+  const extra = keyLines.filter((l) => !tail.includes(l.trim()));
+  return extra.length ? `First error lines:\n${extra.join('\n')}\n\nOutput (last part):\n${tail}` : `Output (last part):\n${tail}`;
+}
 
 export interface VerifyResult {
   ok: boolean;
@@ -45,9 +97,10 @@ function killGroup(pid: number | undefined) {
   }
 }
 
-function runCommand(cmd: string, cwd: string, timeoutMs: number): Promise<{ code: number | null; output: string; timedOut: boolean }> {
+function runCommand(cmd: string, cwd: string, timeoutMs: number): Promise<{ code: number | null; output: string; timedOut: boolean; keyLines: string[] }> {
   return new Promise((resolve) => {
     let output = '';
+    const key = new KeyLines();
     let timedOut = false;
     // Its own process group, so a timeout can stop everything the check started (a test runner's workers,
     // `sleep` in `a; b`), not just bash. A child left behind would keep the output pipe open, and
@@ -60,7 +113,9 @@ function runCommand(cmd: string, cwd: string, timeoutMs: number): Promise<{ code
       process.once('exit', () => running.forEach(killGroup));
     }
     const add = (b: Buffer) => {
-      output += b.toString();
+      const text = b.toString();
+      key.add(text);
+      output += text;
       if (output.length > TAIL_CHARS * 8) output = output.slice(-TAIL_CHARS * 4);
     };
     child.stdout.on('data', add);
@@ -72,12 +127,12 @@ function runCommand(cmd: string, cwd: string, timeoutMs: number): Promise<{ code
     child.on('error', (e) => {
       clearTimeout(timer);
       if (pid) running.delete(pid);
-      resolve({ code: 1, output: output + String(e.message), timedOut });
+      resolve({ code: 1, output: output + String(e.message), timedOut, keyLines: key.result() });
     });
     child.on('close', (code) => {
       clearTimeout(timer);
       if (pid) running.delete(pid);
-      resolve({ code, output, timedOut });
+      resolve({ code, output, timedOut, keyLines: key.result() });
     });
   });
 }
@@ -107,12 +162,11 @@ export async function verifyWork(
   for (const cmd of commands.map((c) => c.trim()).filter(Boolean)) {
     const r = await runCommand(cmd, cwd, timeoutMs);
     if (r.code !== 0 || r.timedOut) {
-      const tail = r.output.trim().slice(-TAIL_CHARS);
       return {
         ok: false,
         report:
           `The check \`${cmd}\` ${r.timedOut ? `timed out after ${Math.round(timeoutMs / 1000)}s` : `failed (exit ${r.code})`}. ` +
-          `Fix it, commit, and move the task to review again. Output (last part):\n${tail}`,
+          `Fix it, commit, and move the task to review again. ${failureExcerpt(r.output, r.keyLines)}`,
       };
     }
   }
